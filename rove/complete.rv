@@ -1,0 +1,83 @@
+# Tab: finishing a command's or a file's name.
+
+use files
+use system
+use run
+
+# What Tab does to a line: the new text, where the cursor goes, and the
+# choices to show when there are several.
+type Finish:
+    text: text
+    at: number
+    choices: list = []
+
+fn finish(line, at):
+    var start = at
+    while start > 0 and not " |;&<>(".contains(line[start - 1]):
+        start -= 1
+    let word = line.slice(start, at)
+    let before = line.slice(0, start).trim()
+    let is_command = before == "" or "|;&(".contains(before.slice(before.length - 1))
+    let found = if is_command and not word.contains("/"): programs(word) else: paths(word)
+    if found.length == 0:
+        return Finish(line, at)
+    var filled = common(found)
+    if found.length == 1 and not filled.ends_with("/"):
+        filled += " "
+    let text = line.slice(0, start) + filled + line.slice(at)
+    return Finish(text, start + filled.length, if found.length > 1 and filled == word: found else: [])
+
+# The longest start all of them share.
+fn common(words):
+    var out = words[0]
+    for w in words:
+        while not w.starts_with(out):
+            out = out.slice(0, out.length - 1)
+    return out
+
+fn paths(word):
+    var folder = ""
+    var name = word
+    let parts = word.split("/")
+    if parts.length > 1:
+        name = parts[parts.length - 1]
+        folder = word.slice(0, word.length - name.length)
+    var real = if folder == "": "." else: folder
+    if real.starts_with("~/"):
+        real = "{system.env("HOME") or else ""}{real.slice(1)}"
+    if not files.is_folder(real):
+        return []
+    var out = []
+    for f in files.list(real):
+        # Hidden files only when asked for, and none with spaces: those
+        # would need quotes.
+        if f.starts_with(name) and (name != "" or not f.starts_with(".")) and not f.contains(" "):
+            out.add("{folder}{f}{if files.is_folder("{real}/{f}"): "/" else: ""}")
+    return out
+
+fn programs(word):
+    if word == "":
+        return []
+    var found = {}
+    for b in run.BUILTINS:
+        if b.starts_with(word):
+            found[b] = true
+    for folder in (system.env("PATH") or else "").split(":"):
+        if folder != "" and files.is_folder(folder):
+            for f in files.list(folder):
+                if f.starts_with(word):
+                    found[f] = true
+    return sort(found.keys())
+
+test "Tab finishes files and programs":
+    let place = files.temp_folder()
+    files.write("{place}/notes.txt", "")
+    files.write("{place}/north.md", "")
+    files.make_folder("{place}/src")
+    expect finish("cat {place}/not", "cat {place}/not".length).text == "cat {place}/notes.txt "
+    expect finish("cat {place}/s", "cat {place}/s".length).text == "cat {place}/src/"
+    let both = finish("cat {place}/no", "cat {place}/no".length)
+    expect both.choices.length == 2
+    expect finish("mkfif", 5).text == "mkfifo "
+    expect finish("ls | mkfif", 10).text == "ls | mkfifo "
+    expect finish("zzznothing", 10).text == "zzznothing"

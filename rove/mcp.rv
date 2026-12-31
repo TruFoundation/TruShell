@@ -1,0 +1,179 @@
+# An MCP server on standard input and output, so any AI agent that speaks
+# the Model Context Protocol can use TruShell as its terminal.
+#
+# It speaks both ways of starting: the `initialize` handshake (2025-11-25
+# and before) and the newer one with everything in each request
+# (2026-07-28). Calls overlap: while one waits for a long command, others
+# are answered.
+
+use json
+use net
+use system
+use time
+use agent
+use runs
+use tools
+use c "unistd.h"
+
+# Another number for the same open file, which programs started from here
+# get too.
+c fn dup(file: int) -> int
+
+let MODERN = "2026-07-28"
+let LEGACY = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
+
+let ABOUT = "TruShell is a terminal made for you. Lines are bash; the folder and exported variables stay from run to run. Every call reports the exit code, the output (cleaned and cut to size, with the numbers of any lines left out) and which files changed. A command that takes long keeps going after `seconds`: go on with wait, read or stop. undo puts back the files a run changed, except ones .gitignore leaves out."
+
+let RUN_NUMBER = {"type": "integer", "description": "the run's number"}
+let SECONDS = {"type": "number", "description": "how long to wait before giving back what there is (default 60)"}
+let UNTIL = {"type": "string", "description": "give back as soon as the output holds this text, like \"listening on\""}
+
+fn tool(name, about, properties, needed, hints):
+    return {"name": name, "description": about, "inputSchema": {"type": "object", "properties": properties, "required": needed}, "annotations": hints}
+
+let TOOLS = [
+    tool("run", "Run a bash command line. For a server or anything long, give a small `seconds` or an `until`; it keeps running.", {
+        "command": {"type": "string"},
+        "folder": {"type": "string", "description": "where to run it; the session stays there"},
+        "seconds": SECONDS,
+        "until": UNTIL,
+        "can_type": {"type": "boolean", "description": "true if it will ask questions to answer with type; otherwise its input is empty"},
+        "session": {"type": "string", "description": "a name, for a second folder and environment beside the usual one"},
+        "limit": {"type": "integer", "description": "most characters of output to show (default 8000)"},
+    }, ["command"], {"destructiveHint": true, "openWorldHint": true}),
+    tool("wait", "Wait more for a run that's still going, and see what it printed since.", {"run": RUN_NUMBER, "seconds": SECONDS, "until": UNTIL}, ["run"], {"readOnlyHint": true}),
+    tool("type", "Type a line into a run started with can_type, and see what it says next.", {"run": RUN_NUMBER, "text": {"type": "string"}}, ["run", "text"], {"destructiveHint": true}),
+    tool("stop", "Stop a run and everything it started.", {"run": RUN_NUMBER}, ["run"], {"destructiveHint": true}),
+    tool("read", "Read a run's whole output by line numbers, or find text in it. With no run: list the latest runs.", {
+        "run": RUN_NUMBER, "from": {"type": "integer"}, "to": {"type": "integer"}, "find": {"type": "string"},
+    }, [], {"readOnlyHint": true}),
+    tool("undo", "Put back the files a run changed. Refuses if they changed again since.", {"run": RUN_NUMBER}, ["run"], {"destructiveHint": true}),
+]
+
+# A call that's waiting for its run.
+type Pending:
+    id: any
+    waiting: any
+    modern: bool
+
+fn serve(home, version):
+    # The words on our own input come through a small `cat`, so that they
+    # can be waited for together with everything else.
+    let ears = net.run("exec cat <&{dup(0)}", {})
+    let session = "mcp-{round(time.seconds() * 1000)}"
+    var pending = []
+    var mine = []       # the numbers of the runs started from here
+    var heard = ""
+    var open = true
+    while open:
+        let patience = if pending.length > 0: 0.02 else: 5
+        if net.ready([ears], patience).length > 0:
+            let piece = net.receive(ears, 1)
+            if piece == "":
+                open = false
+            else if piece != nothing:
+                heard += piece
+                if heard.contains("\n"):
+                    let lines = heard.split("\n")
+                    heard = lines[lines.length - 1]
+                    for line in lines.slice(0, lines.length - 1):
+                        if line.trim() != "":
+                            take_message(home, version, session, line, pending, mine)
+        for p in filter(pending, fn(any_p) = true):
+            let why = agent.step(home, p.waiting.watch)
+            if why != nothing:
+                pending.remove(p)
+                reply_said(p.id, tools.finish(home, p.waiting, why), p.modern, version)
+    # Whoever called is gone. What they started and nobody waited for, like
+    # a server, would go on without anyone knowing: end it.
+    for id in mine:
+        match runs.load(home, id):
+            ok(run) =>
+                if run.code == nothing or run.left:
+                    let _ = runs.stop_run(home, run)
+            err(_) => nothing
+
+fn send(message):
+    print(json.text(message))
+
+fn fail(id, code, words, data = nothing):
+    var error = {"code": code, "message": words}
+    if data != nothing:
+        error["data"] = data
+    var message = {"jsonrpc": "2.0", "error": error}
+    if id != nothing:
+        message["id"] = id
+    send(message)
+
+fn succeed(id, result, modern, version):
+    var full = result
+    if modern:
+        full = result + {"resultType": "complete", "_meta": {"io.modelcontextprotocol/serverInfo": {"name": "trushell", "version": version}}}
+    send({"jsonrpc": "2.0", "id": id, "result": full})
+
+fn reply_said(id, said, modern, version):
+    succeed(id, {"content": [{"type": "text", "text": said.words}], "isError": said.bad}, modern, version)
+
+fn take_message(home, version, session, line, pending, mine):
+    var message = nothing
+    match attempt(fn() = json.parse(line)):
+        ok(value) => message = value
+        err(why) =>
+            fail(nothing, -32700, "that isn't JSON: {why}")
+            return nothing
+    if kind(message) != "dict" or kind(message.get("method", nothing)) != "text":
+        # An answer to something we never asked, or not a request at all.
+        return nothing
+    let id = message.get("id", nothing)
+    let given = message.get("params", nothing)
+    let params = if kind(given) == "dict": given else: {}
+    let meta = params.get("_meta", nothing)
+    var asked = nothing
+    if kind(meta) == "dict":
+        asked = meta.get("io.modelcontextprotocol/protocolVersion", nothing)
+    let modern = asked != nothing
+    let method = message["method"]
+    if id == nothing:
+        if method == "notifications/cancelled":
+            cancel(home, params.get("requestId", nothing), pending)
+        return nothing
+    if modern and asked != MODERN:
+        fail(id, -32022, "Unsupported protocol version", {"supported": [MODERN] + LEGACY, "requested": asked})
+        return nothing
+    match method:
+        "initialize" =>
+            let wanted = params.get("protocolVersion", "")
+            let speak = if LEGACY.contains(wanted): wanted else: LEGACY[0]
+            succeed(id, {"protocolVersion": speak, "capabilities": {"tools": {}}, "serverInfo": {"name": "trushell", "version": version}, "instructions": ABOUT}, false, version)
+        "server/discover" =>
+            succeed(id, {"supportedVersions": [MODERN] + LEGACY, "capabilities": {"tools": {}}, "instructions": ABOUT, "ttlMs": 3600000, "cacheScope": "public"}, true, version)
+        "ping" => succeed(id, {}, modern, version)
+        "tools/list" =>
+            var list = {"tools": TOOLS}
+            if modern:
+                list = list + {"ttlMs": 3600000, "cacheScope": "public"}
+            succeed(id, list, modern, version)
+        "tools/call" => call(home, version, session, id, params, modern, pending, mine)
+        _ => fail(id, -32601, "TruShell doesn't know the method {method}")
+
+fn call(home, version, session, id, params, modern, pending, mine):
+    let name = params.get("name", "")
+    let given = params.get("arguments", nothing)
+    let args = if kind(given) == "dict": given else: {}
+    # Whatever goes wrong inside one call is told to its caller, and the
+    # server goes on.
+    match attempt(fn() = tools.begin(home, name, args, session)):
+        ok(result) =>
+            if kind(result) == "Waiting":
+                pending.add(Pending(id, result, modern))
+                if name == "run":
+                    mine.add(result.watch.run["id"])
+            else:
+                reply_said(id, result, modern, version)
+        err(why) => reply_said(id, tools.bad("TruShell itself went wrong: {why}"), modern, version)
+
+# The person pressed Escape, or the agent gave up: end that run.
+fn cancel(home, id, pending):
+    for p in filter(pending, fn(q) = q.id == id):
+        pending.remove(p)
+        let _ = runs.stop_run(home, p.waiting.watch.run)

@@ -1,0 +1,169 @@
+# Plugins: a WebAssembly module with a JSON manifest beside it saying its
+# name, version, the plugin API version, and the capabilities it needs.
+#
+# Follows TruShell's src/wasm_host.rs. Modules are run by the wat package,
+# a small interpreter, so only text modules (.wat) run for now.
+
+use files
+use json
+use system
+use wat
+
+let SUPPORTED_API_VERSION = "1.0"
+let CAPABILITIES = {"logging": "host_log", "environment-get": "host_get_env"}
+let INPUT_OFFSET = 1024
+let MAX_INPUT_SIZE = 32 * 1024
+
+type Manifest:
+    name: text
+    version: text
+    api_version: text
+    capabilities: list
+
+# The path with its last extension changed, like plugin.wat to plugin.json.
+fn with_extension(path, extension):
+    let slash = last_position(path, "/")
+    let dot = last_position(path, ".")
+    if dot != nothing and (slash == nothing or dot > slash):
+        return path.slice(0, dot) + "." + extension
+    return path + "." + extension
+
+fn last_position(t, piece):
+    var found = nothing
+    for i in 0...t.length - 1:
+        if t[i] == piece:
+            found = i
+    return found
+
+# The manifest of a plugin, from manifest.json itself or from beside the
+# module (plugin.wat looks for plugin.json).
+fn load_manifest(path):
+    var manifest_path = path
+    if not path.ends_with(".json"):
+        manifest_path = with_extension(path, "json")
+    if not files.exists(manifest_path):
+        return err("Plugin manifest missing: {manifest_path}")
+    let parsed = attempt(fn() = json.parse(files.read(manifest_path)))
+    match parsed:
+        err(why) => return err("Invalid plugin manifest: {why}")
+        ok(data) => return manifest_from(data)
+
+fn manifest_from(data):
+    if kind(data) != "dict":
+        return err("Invalid plugin manifest: it should be a JSON object")
+    for field in ["name", "version", "api_version"]:
+        if kind(data.get(field, nothing)) != "text":
+            return err("Invalid plugin manifest: missing field `{field}`")
+    let capabilities = data.get("capabilities", nothing)
+    if kind(capabilities) != "list":
+        return err("Invalid plugin manifest: missing field `capabilities`")
+    for c in capabilities:
+        if not CAPABILITIES.contains(c):
+            return err("Invalid plugin manifest: unknown capability `{c}`, expected one of {join(map(CAPABILITIES.keys(), fn(k) = "`{k}`"))}")
+    if data["api_version"] != SUPPORTED_API_VERSION:
+        return err("Unsupported plugin API version: {data["api_version"]}")
+    return ok(Manifest(data["name"], data["version"], data["api_version"], capabilities))
+
+# A plugin ready to run: its manifest and its module.
+type Plugin:
+    manifest: Manifest
+    instance: any
+
+# Load a plugin and run it on the input. Gives back what it logged.
+fn run(path, input):
+    var plugin = load(path)?
+    return run_loaded(plugin, input)
+
+# Read a plugin's manifest and module, giving it only the host functions
+# its manifest asks for.
+fn load(path):
+    let manifest = load_manifest(path)?
+    var inst = load_module(path, manifest)?
+    return ok(Plugin(manifest, inst))
+
+fn run_loaded(plugin, input):
+    let bytes = wat.bytes_of(input)
+    if bytes.length > MAX_INPUT_SIZE:
+        return err("Plugin input is too large: {bytes.length} bytes")
+    let written = wat.write_bytes(plugin.instance, INPUT_OFFSET, bytes)
+    if written != ok(nothing):
+        return err("Failed to write plugin memory: out of bounds memory access")
+    var logs = []
+    plugin.instance.host = host_functions(plugin.manifest, logs)
+    match wat.call_export(plugin.instance, "run", [INPUT_OFFSET, bytes.length]):
+        ok(_) => return ok(logs)
+        err(why) =>
+            if why.starts_with("Plugin module missing"):
+                return err(why)
+            return err("Plugin trap: {why}")
+
+fn load_module(path, manifest):
+    if not path.ends_with(".wat"):
+        return err("Failed to read plugin module: only text modules (.wat) can run for now, not {path}")
+    if not files.exists(path):
+        return err("Failed to read plugin module: there's no file {path}")
+    var m = nothing
+    match wat.parse(files.read(path)):
+        ok(parsed) => m = parsed
+        err(why) => return err("Failed to compile WASM plugin: {why}")
+    match wat.instantiate(m, host_functions(manifest, [])):
+        err(why) => return err("Failed to instantiate plugin: {why}")
+        ok(inst) =>
+            if not inst.module.memory_exported:
+                return err("Plugin module does not export linear memory named 'memory'")
+            return ok(inst)
+
+# The host functions for these capabilities; host_log adds to logs.
+fn host_functions(manifest, logs):
+    var host = {}
+    if manifest.capabilities.contains("logging"):
+        host["env.host_log"] = fn(inst, args) = host_log(inst, args, logs)
+    if manifest.capabilities.contains("environment-get"):
+        host["env.host_get_env"] = host_get_env
+    return host
+
+fn host_log(inst, args, logs):
+    let bytes = wat.read_bytes(inst, args[0], args[1])?
+    logs.add(wat.text_of_bytes(bytes))
+    return ok([])
+
+# (key, key length, out, out length): copies the variable's value into
+# out, as much as fits, and gives back how many bytes it wrote.
+fn host_get_env(inst, args):
+    let key = wat.text_of_bytes(wat.read_bytes(inst, args[0], args[1])?)
+    var value = ""
+    if not key.contains("\u{0}") and key != "":
+        let found = system.env(key)
+        if found != nothing:
+            value = found
+    let bytes = wat.bytes_of(value)
+    let fits = bytes.slice(0, min([bytes.length, args[3]]))
+    wat.write_bytes(inst, args[2], fits)?
+    return ok([fits.length])
+
+test "reads the example manifests":
+    let echo = load_manifest("plugins/log_echo.wat")?
+    expect echo == Manifest("log-echo", "0.1.0", "1.0", ["logging"])
+    let env = load_manifest("plugins/env_logger.json")?
+    expect env.capabilities == ["logging", "environment-get"]
+
+test "says what's wrong with a manifest":
+    expect load_manifest("plugins/nothing-here.wat") == err("Plugin manifest missing: plugins/nothing-here.json")
+    expect manifest_from({"name": "x", "version": "1", "api_version": "2.0", "capabilities": []}) == err("Unsupported plugin API version: 2.0")
+    let unknown = manifest_from({"name": "x", "version": "1", "api_version": "1.0", "capabilities": ["network"]})
+    expect unknown == err("Invalid plugin manifest: unknown capability `network`, expected one of `logging`, `environment-get`")
+
+test "runs the example plugins":
+    expect run("plugins/log_echo.wat", "hello there") == ok(["hello there"])
+    expect run("plugins/greet.wat", "Ada") == ok(["Hello, Ada!"])
+
+test "a plugin gets only the capabilities it asks for":
+    let why = run("plugins/sneaky.wat", "x")
+    expect why == err("Failed to instantiate plugin: unknown import: `env::host_get_env` has not been defined")
+
+test "reads the environment for plugins that ask":
+    system.set_env("TRUSHELL_PLUGIN_TEST", "it works")
+    expect run("plugins/show_env.wat", "TRUSHELL_PLUGIN_TEST") == ok(["TRUSHELL_PLUGIN_TEST", "it works"])
+
+test "says what's wrong with a module":
+    expect run("plugins/log_echo.wasm", "") == err("Failed to read plugin module: only text modules (.wat) can run for now, not plugins/log_echo.wasm")

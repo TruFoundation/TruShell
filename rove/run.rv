@@ -1,0 +1,432 @@
+# Running a parsed line: variables, arithmetic with units, blocks,
+# commands, pipelines and redirects.
+#
+# TruShell's own engine only parses most of these today (it prints the
+# tree); this runs them, as its README describes.
+
+use files
+use math
+use system
+use parser
+
+# A number with a unit, like 1mb or 500ms. Plain numbers stay numbers.
+type Amount:
+    value: number
+    unit: text
+
+# Each unit, its kind, and how many of the kind's smallest unit it is.
+let UNITS = {
+    "b": ["size", 1], "kb": ["size", 1024], "mb": ["size", 1048576],
+    "gb": ["size", 1073741824], "tb": ["size", 1099511627776],
+    "ms": ["time", 1], "s": ["time", 1000], "min": ["time", 60000],
+    "h": ["time", 3600000], "d": ["time", 86400000],
+}
+
+# What the shell knows between lines.
+type Session:
+    names: dict = {}
+    last_code: number = 0
+    line: text = ""             # the line being run, as typed
+    background: bool = false    # it ended in &
+    jobs: dict = {}             # job number to its line, until it's done
+
+fn new_session() = Session()
+
+# ---- values
+
+fn amount(value, unit):
+    if unit == "":
+        return ok(value)
+    let lower = unit.lower()
+    if not UNITS.contains(lower):
+        return err("I don't know the unit \"{unit}\" (I know {join(UNITS.keys())})")
+    return ok(Amount(value, lower))
+
+fn unit_kind(a) = UNITS[a.unit][0]
+fn in_smallest(a) = a.value * UNITS[a.unit][1]
+
+# Two amounts of one kind, in the smaller unit of the two.
+fn same_unit(a, b):
+    if unit_kind(a) != unit_kind(b):
+        return err("can't mix a {unit_kind(a)} ({show(a)}) with a {unit_kind(b)} ({show(b)})")
+    var small = a.unit
+    if UNITS[b.unit][1] < UNITS[a.unit][1]:
+        small = b.unit
+    let size = UNITS[small][1]
+    return ok([in_smallest(a) / size, in_smallest(b) / size, small])
+
+fn show(value):
+    match value:
+        Amount(value, unit) => return "{value}{unit}"
+        _ => return text(value)
+
+fn arithmetic(left, op, right):
+    let la = kind(left) == "Amount"
+    let ra = kind(right) == "Amount"
+    if la and ra:
+        let parts = same_unit(left, right)?
+        let a = parts[0]
+        let b = parts[1]
+        match op:
+            "+" => return ok(Amount(a + b, parts[2]))
+            "-" => return ok(Amount(a - b, parts[2]))
+            "/" => return divide(in_smallest(left), in_smallest(right))
+            _ => return compare(a, op, b)
+    if la and kind(right) == "number" and (op == "*" or op == "/"):
+        let scaled = arithmetic(left.value, op, right)?
+        return ok(Amount(scaled, left.unit))
+    if ra and kind(left) == "number" and op == "*":
+        return ok(Amount(left * right.value, right.unit))
+    if la or ra:
+        return err("can't use {op} on {show(left)} and {show(right)}")
+    if kind(left) == "text" or kind(right) == "text":
+        if op == "+":
+            return ok(show(left) + show(right))
+        if op == "==" or op == "!=":
+            return compare(show(left), op, show(right))
+        return err("can't use {op} on text")
+    if kind(left) != "number" or kind(right) != "number":
+        if op == "==" or op == "!=":
+            return compare(left, op, right)
+        return err("can't use {op} on {show(left)} and {show(right)}")
+    match op:
+        "+" => return ok(left + right)
+        "-" => return ok(left - right)
+        "*" => return ok(left * right)
+        "/" => return divide(left, right)
+        _ => return compare(left, op, right)
+
+# Whole numbers divide to a whole number, as in other shells.
+fn divide(a, b):
+    if b == 0:
+        return err("division by zero")
+    let q = a / b
+    if q < 0:
+        return ok(0 - math.floor(0 - q))
+    return ok(math.floor(q))
+
+fn compare(a, op, b):
+    match op:
+        "==" => return ok(a == b)
+        "!=" => return ok(a != b)
+        ">" => return ok(a > b)
+        "<" => return ok(a < b)
+        ">=" => return ok(a >= b)
+        "<=" => return ok(a <= b)
+        _ => return err("I don't know the operator {op}")
+
+# ---- names: $name reads a `let`, then an environment variable
+
+fn lookup(s, name):
+    let bare = name.slice(1, name.length)
+    if s.names.contains(bare):
+        return ok(s.names[bare])
+    let from_env = system.env(bare)
+    if from_env != nothing:
+        return ok(from_env)
+    if bare == "?":
+        return ok(s.last_code)
+    return err("${bare} isn't set")
+
+# Text with each $name in it replaced by its value.
+fn expand(s, words):
+    var out = ""
+    var i = 0
+    while i < words.length:
+        let c = words[i]
+        if c == "$" and i + 1 < words.length and words[i + 1].matches("[A-Za-z_?]"):
+            var name = "$"
+            i += 1
+            if words[i] == "?":
+                name += "?"
+                i += 1
+            else:
+                while i < words.length and words[i].matches("[A-Za-z0-9_]"):
+                    name += words[i]
+                    i += 1
+            out += show(lookup(s, name)?)
+        else:
+            out += c
+            i += 1
+    return ok(out)
+
+# A word for a program: ~ at the start is the home folder.
+fn word_for_program(s, value):
+    let w = show(value)
+    if w == "~" or w.starts_with("~/"):
+        let home = system.env("HOME")
+        if home != nothing:
+            return home + w.slice(1, w.length)
+    return w
+
+# ---- evaluating
+
+fn evaluate(s, node):
+    match node:
+        parser.Let(name, value) =>
+            let v = evaluate(s, value)?
+            s.names[name] = v
+            return ok(nothing)
+        parser.NumberLiteral(value, unit) => return amount(value, unit)
+        parser.StringLiteral(value, plain) =>
+            if plain:
+                return ok(value)
+            return expand(s, value)
+        parser.BoolLiteral(value) => return ok(value)
+        parser.Variable(name) => return lookup(s, name)
+        parser.BinaryOp(left, op, right) =>
+            let a = evaluate(s, left)?
+            let b = evaluate(s, right)?
+            return arithmetic(a, op, b)
+        parser.Block(body) =>
+            var last = nothing
+            for statement in body:
+                last = evaluate(s, statement)?
+            return ok(last)
+        parser.Identifier(name) => return run_stages(s, [parser.Command(name)])
+        parser.Command(name, args) => return run_stages(s, [node])
+        parser.Redirect(source, fd, mode, target, merge_stderr) => return run_stages(s, [node])
+        parser.Pipeline(stages) => return run_stages(s, stages)
+        parser.PropertyAccess(target, property) =>
+            return err("properties like .{property} need values with fields, which TruShell doesn't have yet")
+        _ => return err("I can't run {kind(node)} yet")
+
+# ---- commands
+
+# The program's words and where its input and output go.
+type Stage:
+    words: list
+    options: dict
+
+fn stage_of(s, node, first, last):
+    match node:
+        parser.Command(name, args) =>
+            var words = [name]
+            for a in args:
+                words.add(word_for_program(s, evaluate(s, a)?))
+            return ok(Stage(words, {}))
+        parser.Identifier(name) => return ok(Stage([name], {}))
+        parser.Redirect(source, fd, mode, target, merge_stderr) =>
+            var stage = stage_of(s, source, first, last)?
+            let path = expand(s, target)?
+            if merge_stderr:
+                if not last:
+                    return err("only the last command of a pipeline can send its output to a file")
+                stage.options["to"] = path
+                stage.options["errors_to"] = "output"
+            else if fd == 0:
+                if not first:
+                    return err("only the first command of a pipeline can read from a file")
+                stage.options["from"] = path
+            else if fd == 1:
+                if not last:
+                    return err("only the last command of a pipeline can send its output to a file")
+                stage.options["to"] = path
+            else if fd == 2:
+                stage.options["errors_to"] = path
+            else:
+                return err("only input (0), output (1) and errors (2) can be redirected, not {fd}")
+            if mode == "append":
+                stage.options["append"] = true
+            return ok(stage)
+        _ => return err("a pipeline joins commands, but this part is a {kind(node).lower()}")
+
+# Is there a program by this name? Like `command -v`.
+fn find_program(name):
+    if name.contains("/"):
+        if files.exists(name) and not files.is_folder(name):
+            return name
+        return nothing
+    let path = system.env("PATH")
+    if path == nothing:
+        return nothing
+    for folder in path.split(":"):
+        var dir = folder
+        if dir == "":
+            dir = "."
+        let full = "{dir}/{name}"
+        if files.exists(full) and not files.is_folder(full):
+            return full
+    return nothing
+
+fn run_stages(s, nodes):
+    var stages = []
+    for i in 0...nodes.length - 1:
+        stages.add(stage_of(s, nodes[i], i == 0, i == nodes.length - 1)?)
+    # A builtin on its own runs here, in the shell.
+    if stages.length == 1 and BUILTINS.contains(stages[0].words[0]):
+        return builtin(s, stages[0].words)
+    var options = {}
+    for stage in stages:
+        let name = stage.words[0]
+        if BUILTINS.contains(name):
+            return err("{name} is part of the shell, so it can't be in a pipeline")
+        if find_program(name) == nothing:
+            s.last_code = 127
+            return err("command not found: {name}")
+        for key in stage.options.keys():
+            options[key] = stage.options[key]
+    run_programs(s, map(stages, fn(st) = st.words), options)
+    return ok(nothing)
+
+# ---- builtins: what only the shell itself can do
+
+let BUILTINS = ["cd", "exit", "jobs", "fg", "bg"]
+
+fn builtin(s, words):
+    match words[0]:
+        "cd" =>
+            var to = system.env("HOME")
+            if words.length > 1:
+                to = words[1]
+            if to == nothing:
+                to = "."
+            if not files.is_folder(to):
+                s.last_code = 1
+                if files.exists(to):
+                    return err("cd: {to}: not a folder")
+                return err("cd: {to}: no such folder")
+            match attempt(fn() = system.change_folder(to)):
+                ok(_) =>
+                    s.last_code = 0
+                    return ok(nothing)
+                err(why) =>
+                    s.last_code = 1
+                    return err("cd: {to}: {why}")
+        "jobs" =>
+            list_jobs(s)
+            s.last_code = 0
+            return ok(nothing)
+        "fg" => return fg(s, words)
+        "bg" => return bg(s, words)
+        _ => return err("{words[0]} isn't a builtin")
+
+# ---- job control: programs in the background (a line ending in `&`),
+# programs stopped with Ctrl-Z, and the `jobs`, `fg` and `bg` builtins.
+# TruShell's README lists job control. Its code passes Ctrl-Z on to the
+# program in front, but doesn't keep stopped programs as jobs yet; this
+# does what bash does.
+# Run commands joined by pipes: in front, or in the background when the
+# line ended in `&`.
+fn run_programs(s, commands, options):
+    if s.background:
+        let job = system.start(commands, options)
+        s.jobs[job] = s.line
+        print("[{job}] {s.line}")
+        s.last_code = 0
+        return nothing
+    after_front(s, system.pipeline(commands, options), s.line)
+
+# After programs had the terminal: if Ctrl-Z stopped them, they're a job.
+fn after_front(s, result, line):
+    s.last_code = result["code"]
+    let job = result["stopped"]
+    if job != nothing:
+        s.jobs[job] = line
+        print("")
+        print("[{job}]+  {pad_state("Stopped")}{line}")
+
+fn pad_state(word):
+    var out = word
+    while out.length < 24:
+        out += " "
+    return out
+
+# How a job's state reads in `jobs` and in the notice that it's done.
+fn state_word(j):
+    match j["state"]:
+        "running" => return "Running"
+        "stopped" => return "Stopped"
+        _ =>
+            if j["code"] == 0:
+                return "Done"
+            if j["signal"] != nothing:
+                return j["signal"]
+            return "Exit {j["code"]}"
+
+# Before the prompt: say which background jobs have ended.
+fn report_done(s):
+    if s.jobs.length == 0:
+        return nothing
+    for j in system.jobs():
+        let n = j["job"]
+        if j["state"] == "done" and s.jobs.contains(n):
+            print("[{n}]+  {pad_state(state_word(j))}{s.jobs[n]}")
+            s.jobs.remove(n)
+
+# The `jobs` builtin.
+fn list_jobs(s):
+    for j in system.jobs():
+        let n = j["job"]
+        if s.jobs.contains(n):
+            print("[{n}]   {pad_state(state_word(j))}{s.jobs[n]}")
+            if j["state"] == "done":
+                s.jobs.remove(n)
+
+# Which job `fg` or `bg` means: the one named (`2` or `%2`), or the newest.
+fn pick(s, words, name):
+    if words.length > 1:
+        let wanted = words[1].replace("%", "")
+        if not wanted.matches("[0-9]+") or not s.jobs.contains(number(wanted)):
+            return err("{name}: {words[1]}: no such job")
+        return ok(number(wanted))
+    if s.jobs.length == 0:
+        return err("{name}: no current job")
+    return ok(max(s.jobs.keys()))
+
+# `fg`: the job gets the terminal, and the shell waits for it.
+fn fg(s, words):
+    let n = pick(s, words, "fg")?
+    let line = s.jobs[n]
+    print(line)
+    let result = system.resume(n, true)
+    if result["stopped"] == nothing:
+        s.jobs.remove(n)
+    after_front(s, result, line)
+    return ok(nothing)
+
+# `bg`: a stopped job goes on, in the background.
+fn bg(s, words):
+    let n = pick(s, words, "bg")?
+    system.resume(n, false)
+    print("[{n}]+ {s.jobs[n]} &")
+    s.last_code = 0
+    return ok(nothing)
+
+# Jobs still stopped when the shell ends would wait forever: end them.
+fn stopped_count(s):
+    var count = 0
+    for j in system.jobs():
+        if j["state"] == "stopped":
+            count += 1
+    return count
+
+fn end_stopped(s):
+    for j in system.jobs():
+        if j["state"] == "stopped":
+            system.end(j["job"])
+
+test "arithmetic with units":
+    var s = new_session()
+    expect evaluate(s, parser.parse_line("1mb + 512kb")?)? == Amount(1536, "kb")
+    expect evaluate(s, parser.parse_line("500ms * 2")?)? == Amount(1000, "ms")
+    expect evaluate(s, parser.parse_line("1h > 59min")?)? == true
+    expect evaluate(s, parser.parse_line("1mb + 1s")?) == err("can't mix a size (1mb) with a time (1s)")
+    expect evaluate(s, parser.parse_line("7 / 2")?)? == 3
+    expect evaluate(s, parser.parse_line("1 / 0")?) == err("division by zero")
+
+test "variables and blocks":
+    var s = new_session()
+    evaluate(s, parser.parse_line("let name = \"Alice\"")?)?
+    evaluate(s, parser.parse_line("let age = 30")?)?
+    evaluate(s, parser.parse_line("let next_year = $age + 1")?)?
+    expect s.names["next_year"] == 31
+    expect evaluate(s, parser.parse_line("\"Hello, $name! Next year you'll be $next_year.\"")?)? == "Hello, Alice! Next year you'll be 31."
+    expect evaluate(s, parser.parse_line("'$name stays'")?)? == "$name stays"
+    evaluate(s, parser.parse_line("let sum = \{ let a = 5; let b = 10; $a + $b \}")?)?
+    expect s.names["sum"] == 15
+    expect evaluate(s, parser.parse_line("$nope")?) == err("$nope isn't set")
+
+test "finding programs":
+    expect find_program("sh") != nothing
+    expect find_program("surely-no-such-program") == nothing

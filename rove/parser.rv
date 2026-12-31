@@ -1,0 +1,355 @@
+# Turning tokens into a tree: let lines, pipelines, commands, redirects,
+# blocks and arithmetic.
+#
+# This follows TruShell's parser (src/parser.rs) rule for rule, so the
+# same line gives the same tree. Each kind of node is its own type.
+
+use lexer
+
+type Let:
+    name: text
+    value
+
+type Pipeline:
+    stages: list
+
+type Command:
+    name: text
+    args: list = []
+
+# fd 0 is input, 1 output, 2 errors. mode is "truncate" or "append".
+type Redirect:
+    source
+    fd: number
+    mode: text
+    target: text
+    merge_stderr: bool = false
+
+type Block:
+    body: list
+
+# op is "+", "-", "*", "/", ">", "<", ">=", "<=", "==" or "!=".
+type BinaryOp:
+    left
+    op: text
+    right
+
+type Variable:
+    name: text
+
+type NumberLiteral:
+    value: number
+    unit: text = ""
+
+# `plain`: written in single quotes, so $names in it stay as they are.
+type StringLiteral:
+    value: text
+    plain: bool = false
+
+type BoolLiteral:
+    value: bool
+
+type PropertyAccess:
+    target
+    property: text
+
+type Identifier:
+    name: text
+
+# Where the parser is in the tokens.
+type Reader:
+    tokens: list
+    at: number = 0
+
+fn peek(r):
+    if r.at < r.tokens.length:
+        return r.tokens[r.at].kind
+    return ""
+
+fn peek_token(r):
+    if r.at < r.tokens.length:
+        return r.tokens[r.at]
+    return nothing
+
+fn advance(r):
+    let t = peek_token(r)
+    if t != nothing:
+        r.at += 1
+    return t
+
+fn shown(t):
+    if t == nothing:
+        return "end of input"
+    if t.text != "":
+        return "{t.kind} \"{t.text}\""
+    return "\"{t.kind}\""
+
+fn expect_kind(r, kind):
+    let t = advance(r)
+    if t == nothing or t.kind != kind:
+        return err("Expected \"{kind}\", found {shown(t)}")
+    return ok(t)
+
+# The tree for one line, or err(why).
+fn parse_line(line):
+    let tokens = lexer.tokenize(line)?
+    var r = Reader(tokens)
+    let node = statement(r)?
+    if r.at < r.tokens.length:
+        return err("Unexpected input after end of statement")
+    return ok(node)
+
+fn statement(r):
+    if peek(r) == "let":
+        advance(r)
+        let t = advance(r)
+        if t == nothing or t.kind != "identifier":
+            return err("Expected identifier, found {shown(t)}")
+        expect_kind(r, "=")?
+        let value = expression(r)?
+        return ok(Let(t.text, value))
+    return pipeline(r)
+
+fn pipeline(r):
+    var stages = [expression(r)?]
+    while peek(r) == "|":
+        advance(r)
+        stages.add(expression(r)?)
+    if stages.length == 1:
+        return ok(stages[0])
+    return ok(Pipeline(stages))
+
+fn expression(r):
+    let node = comparison(r)?
+    return command_chain(r, node)
+
+let COMPARISONS = [">", "<", ">=", "<=", "==", "!="]
+let REDIRECT_STARTS = [">", ">>", "<", "&>", "fd"]
+let COMMAND_TOKENS = ["identifier", "word", "flag", "string", "number", "boolean", "("]
+let COMMAND_ENDS = ["|", ")", "\}", ",", ";", ">", ">>", "<", "&>", "fd"]
+
+fn command_chain(r, node):
+    var out = node
+    if kind(node) == "Identifier":
+        if COMMAND_TOKENS.contains(peek(r)):
+            out = command_from_name(r, node.name)?
+        else if COMMAND_ENDS.contains(peek(r)):
+            out = Command(node.name)
+    if REDIRECT_STARTS.contains(peek(r)):
+        return redirect(r, out)
+    return ok(out)
+
+fn comparison(r):
+    var left = term(r)?
+    while COMPARISONS.contains(peek(r)):
+        let op = advance(r).kind
+        left = BinaryOp(left, op, term(r)?)
+    return ok(left)
+
+fn term(r):
+    var node = factor(r)?
+    while peek(r) == "+" or peek(r) == "-":
+        let op = advance(r).kind
+        node = BinaryOp(node, op, factor(r)?)
+    return ok(node)
+
+fn factor(r):
+    var node = primary(r)?
+    if kind(node) == "Identifier" or kind(node) == "Command":
+        node = command_chain(r, node)?
+    while peek(r) == "*" or peek(r) == "/":
+        let op = advance(r).kind
+        node = BinaryOp(node, op, primary(r)?)
+    return ok(node)
+
+fn primary(r):
+    let t = advance(r)
+    if t == nothing:
+        return err("Unexpected end of input")
+    match t.kind:
+        "identifier" => return identifier_expression(r, t.text)
+        "word" => return identifier_expression(r, t.text)
+        "number" => return number_literal(t.text)
+        "string" => return ok(StringLiteral(t.text, t.quote == "'"))
+        "flag" => return ok(StringLiteral(t.text))
+        "boolean" => return ok(BoolLiteral(t.text == "true"))
+        "(" =>
+            let inside = expression(r)?
+            expect_kind(r, ")")?
+            return ok(inside)
+        "\{" =>
+            r.at -= 1
+            return block(r)
+        _ => return err("Unexpected token {shown(t)} in expression")
+
+fn identifier_expression(r, name):
+    var node = Identifier(name)
+    if name.starts_with("$"):
+        node = Variable(name)
+    while true:
+        let next = peek(r)
+        if next == "(":
+            node = call(r, node)?
+        else if next == "\{":
+            let b = block(r)?
+            node = Command(name, [b])
+        else if next == ".":
+            advance(r)
+            let t = advance(r)
+            if t == nothing or t.kind != "identifier":
+                return err("Expected identifier, found {shown(t)}")
+            node = PropertyAccess(node, t.text)
+        else:
+            return ok(node)
+
+fn call(r, function):
+    expect_kind(r, "(")?
+    var args = []
+    while peek(r) != ")":
+        args.add(expression(r)?)
+        if peek(r) == ",":
+            advance(r)
+        else:
+            break
+    expect_kind(r, ")")?
+    let name = command_name(function)
+    if name == nothing:
+        return err("Unsupported function call target")
+    return ok(Command(name, args))
+
+fn command_name(node):
+    match node:
+        Identifier(name) => return name
+        Variable(name) => return name
+        PropertyAccess(target, property) =>
+            let base = command_name(target)
+            if base == nothing:
+                return nothing
+            return "{base}.{property}"
+        _ => return nothing
+
+fn block(r):
+    expect_kind(r, "\{")?
+    var body = []
+    while peek(r) != "\}":
+        # TruShell's README writes { let a = 5; let b = 10; $a + $b }, so
+        # a block holds statements, not only expressions as in its parser.
+        body.add(statement(r)?)
+        if peek(r) == ";":
+            advance(r)
+        else:
+            break
+    expect_kind(r, "\}")?
+    return ok(Block(body))
+
+# A number with an optional unit, like 1mb or 500ms.
+fn number_literal(raw):
+    let digits = raw.find_all("^[0-9]+")
+    if digits.length == 0:
+        return err("Numeric literal must start with a digit")
+    let value = digits[0]
+    if value.length > 18:
+        return err("Failed to parse numeric literal")
+    return ok(NumberLiteral(number(value), raw.slice(value.length, raw.length)))
+
+fn command_from_name(r, name):
+    var args = []
+    var going = true
+    while going:
+        let t = peek_token(r)
+        if t == nothing:
+            going = false
+        else if ["word", "identifier", "flag", "string"].contains(t.kind):
+            advance(r)
+            args.add(StringLiteral(t.text, t.quote == "'"))
+        else if t.kind == "number":
+            advance(r)
+            args.add(number_literal(t.text)?)
+        else if t.kind == "boolean":
+            advance(r)
+            args.add(BoolLiteral(t.text == "true"))
+        else:
+            going = false
+    var node = Command(name, args)
+    while REDIRECT_STARTS.contains(peek(r)):
+        node = redirect(r, node)?
+    return ok(node)
+
+fn redirect(r, source):
+    var fd = 1
+    var merge = false
+    if peek(r) == "fd":
+        fd = number(advance(r).text)
+    let t = advance(r)
+    var mode = "truncate"
+    if t == nothing:
+        return err("Expected redirect operator, found end of input")
+    match t.kind:
+        ">" => mode = "truncate"
+        ">>" => mode = "append"
+        "<" => fd = 0
+        "&>" => merge = true
+        _ => return err("Expected redirect operator, found {shown(t)}")
+    let target = redirect_target(r)?
+    return ok(Redirect(source, fd, mode, target, merge))
+
+fn redirect_target(r):
+    if peek(r) == "string":
+        return ok(advance(r).text)
+    var path = ""
+    var any = false
+    var going = true
+    while going:
+        let t = peek_token(r)
+        if t == nothing:
+            going = false
+        else if ["identifier", "word", "number"].contains(t.kind):
+            path += t.text
+            any = true
+            advance(r)
+        else if t.kind == "." or t.kind == "/":
+            path += t.kind
+            any = true
+            advance(r)
+        else if t.kind == "flag" and any:
+            path += t.text
+            advance(r)
+        else:
+            going = false
+    if not any:
+        return err("Expected redirect target, found end of input")
+    return ok(path)
+
+test "a let line":
+    expect parse_line("let x = 5")? == Let("x", NumberLiteral(5))
+
+test "a pipeline with a block":
+    let tree = parse_line("ls() | filter \{ $it.size > 1mb \}")?
+    expect kind(tree) == "Pipeline"
+    expect tree.stages[0] == Command("ls")
+    expect tree.stages[1] == Command("filter", [Block([BinaryOp(PropertyAccess(Variable("$it"), "size"), ">", NumberLiteral(1, "mb"))])])
+
+test "a command with its output redirected":
+    expect parse_line("echo hello > out.txt")? == Redirect(Command("echo", [StringLiteral("hello")]), 1, "truncate", "out.txt", false)
+
+test "a pipeline with a redirected stage":
+    let tree = parse_line("echo hello | cat > out.txt")?
+    expect tree.stages.length == 2
+    expect kind(tree.stages[1]) == "Redirect"
+
+test "more redirects":
+    expect parse_line("sort < names.txt")? == Redirect(Command("sort"), 0, "truncate", "names.txt", false)
+    expect parse_line("make &> build.log")? == Redirect(Command("make"), 1, "truncate", "build.log", true)
+    expect parse_line("cmd 2>> errors.log")? == Redirect(Command("cmd"), 2, "append", "errors.log", false)
+
+test "arithmetic and blocks":
+    expect parse_line("let next_year = $age + 1")? == Let("next_year", BinaryOp(Variable("$age"), "+", NumberLiteral(1)))
+    expect parse_line("let sum = \{ let_a \}")? == Let("sum", Block([Command("let_a")]))
+    let sum = parse_line("let sum = \{ let a = 5; let b = 10; $a + $b \}")?
+    expect sum.value.body.length == 3
+    expect sum.value.body[0] == Let("a", NumberLiteral(5))
+    expect parse_line("2 * 3 + 1")? == BinaryOp(BinaryOp(NumberLiteral(2), "*", NumberLiteral(3)), "+", NumberLiteral(1))
+
+test "mistakes":
+    expect parse_line("let = 5") == err("Expected identifier, found \"=\"")
+    expect parse_line("(1 + 2") == err("Expected \")\", found end of input")

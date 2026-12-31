@@ -1,0 +1,124 @@
+# The six things an agent can do, the same from the command line and over
+# MCP: run, wait, type, stop, read and undo.
+
+use agent
+use runs
+
+# What a call gives back: words at once, or a run to wait for.
+type Said:
+    words: text
+    bad: bool = false
+
+type Waiting:
+    watch: any
+    limit: number
+    loose: bool = true      # a run still going lets go of its session
+
+fn said(words) = Said(words)
+fn bad(why) = Said("[{why}]", true)
+
+# Start one call. args is a dictionary, as it comes from outside.
+fn begin(home, name, args, session):
+    match name:
+        "run" => return answer(run(home, args, session))
+        "wait" => return answer(wait(home, args))
+        "type" => return answer(type_words(home, args))
+        "stop" => return answer(stop_it(home, args))
+        "read" => return answer(read(home, args))
+        "undo" => return answer(undo(home, args))
+        _ => return bad("there's no tool called {name}: there are run, wait, type, stop, read and undo")
+
+fn answer(result):
+    match result:
+        ok(value) => return value
+        err(why) => return bad(why)
+
+# A wait that's over, as words.
+fn finish(home, w: Waiting, why):
+    let run = w.watch.run
+    if run["code"] == nothing and w.loose:
+        runs.let_go(home, run)
+    return said(agent.report(home, run, why, w.limit))
+
+# ---- what comes in, checked
+
+fn words_of(args, name, default):
+    let value = args.get(name, nothing)
+    if value == nothing:
+        return ok(default)
+    if kind(value) != "text":
+        return err("{name} has to be text")
+    return ok(value)
+
+fn number_of(args, name, default, least, most):
+    let value = args.get(name, nothing)
+    if value == nothing:
+        return ok(default)
+    var n = value
+    if kind(value) == "text" and value.matches("[0-9]+([.][0-9]+)?"):
+        n = number(value)
+    if kind(n) != "number":
+        return err("{name} has to be a number")
+    return ok(min([max([n, least]), most]))
+
+fn yes_of(args, name):
+    let value = args.get(name, false)
+    return value == true or value == "true"
+
+fn run_of(home, args):
+    let id = number_of(args, "run", 0, 0, 1000000000)?
+    if id == 0:
+        return err("say which run, by its number")
+    return runs.load(home, round(id))
+
+fn limit_of(args) = number_of(args, "limit", agent.LIMIT, 200, 200000)
+
+# ---- the six
+
+fn run(home, args, session):
+    let line = words_of(args, "command", "")?
+    let folder = words_of(args, "folder", "")?
+    let named = words_of(args, "session", session)?
+    let until = words_of(args, "until", "")?
+    let seconds = number_of(args, "seconds", agent.WAIT, 0, 3600)?
+    let limit = limit_of(args)?
+    let started = runs.start(home, line, named, folder, yes_of(args, "can_type"))?
+    return ok(Waiting(agent.watch(home, started, seconds, until), limit))
+
+fn wait(home, args):
+    let found = run_of(home, args)?
+    let until = words_of(args, "until", "")?
+    let seconds = number_of(args, "seconds", agent.WAIT, 0, 3600)?
+    return ok(Waiting(agent.watch(home, found, seconds, until), limit_of(args)?))
+
+fn type_words(home, args):
+    let found = run_of(home, args)?
+    let words = words_of(args, "text", "")?
+    let seconds = number_of(args, "seconds", 10, 0, 3600)?
+    runs.type_into(home, found, "{words}\n")?
+    return ok(Waiting(agent.watch(home, found, seconds, ""), limit_of(args)?))
+
+fn stop_it(home, args):
+    let found = run_of(home, args)?
+    let was = found.code
+    let now = runs.stop_run(home, found)
+    if now.code == nothing:
+        return err("run {found.id} didn't stop")
+    if was != nothing:
+        if now.left:
+            return err("run {found.id} left something running that won't stop")
+        return ok(said("[run {found.id} was over; nothing of it is running now]"))
+    return ok(said(agent.report(home, now, "done", limit_of(args)?)))
+
+fn read(home, args):
+    if args.get("run", nothing) == nothing:
+        return ok(said(agent.recent(home, 20)))
+    let found = runs.look(home, run_of(home, args)?, true)
+    let from = number_of(args, "from", 1, 1, 1000000000)?
+    let to = number_of(args, "to", 0, 0, 1000000000)?
+    return ok(said(agent.read(home, found, from, to, words_of(args, "find", "")?, limit_of(args)?)))
+
+fn undo(home, args):
+    let found = run_of(home, args)?
+    let done = runs.undo(home, runs.look(home, found, true))?
+    return ok(said("[undid run {found.id}, as run {done["id"]}: {done["changes"]}]"))

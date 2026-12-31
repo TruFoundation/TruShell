@@ -1,0 +1,128 @@
+# The words after `trushell`: what an agent (or a person) can ask from any
+# other shell. With no words, TruShell is an ordinary interactive shell.
+
+use files
+use system
+use agent
+use mcp
+use runs
+use tools
+use watching
+
+let VERSION = "0.2.0"
+
+let HELP = [
+    "trushell                    the interactive shell",
+    "trushell do 'LINE'          run a line the way an AI agent wants it",
+    "trushell wait RUN           wait more for a run that's still going",
+    "trushell type RUN 'WORDS'   answer a run started with --can-type",
+    "trushell stop RUN           stop a run and everything it started",
+    "trushell read [RUN]         its whole output by line numbers; with no RUN, the latest runs",
+    "trushell undo RUN           put back the files a run changed",
+    "trushell watch              see what an agent runs, live",
+    "trushell mcp                be the terminal of an AI agent, over MCP",
+    "trushell teach              words about TruShell to put in an AGENTS.md or CLAUDE.md",
+    "",
+    "for do:    --folder F  --seconds N  --until TEXT  --can-type  --session NAME  --limit N",
+    "for wait:  --seconds N  --until TEXT",
+    "for read:  --from N  --to N  --find TEXT",
+]
+
+let TEACH = [
+    "## Terminal",
+    "",
+    "Run commands with `trushell do 'LINE'` (bash; quote the line once). It keeps the",
+    "folder and exported variables from one line to the next, and reports the exit",
+    "code, the output cut to size, and which files changed.",
+    "",
+    "- A server or anything long: `trushell do 'npm start' --until 'listening'`. It keeps",
+    "  running; `trushell wait N`, `trushell read N` and `trushell stop N` go on from there.",
+    "- Lines left out are marked with their numbers: `trushell read N --from 40 --to 90`,",
+    "  or `trushell read N --find 'error'`. Don't run a command again just to see more.",
+    "- A command that asks questions: add `--can-type`, then `trushell type N 'yes'`.",
+    "- `trushell undo N` puts back the files run N changed (not ones .gitignore leaves out).",
+]
+
+# Do what the words say. Gives back the exit code; nothing if there were no
+# words, so the interactive shell should start.
+fn handle(words):
+    if words.length == 0:
+        return nothing
+    let name = words[0]
+    let rest = words.slice(1)
+    match name:
+        "--version" | "version" =>
+            print("trushell {VERSION}")
+            return 0
+        "help" | "--help" | "-h" =>
+            print(join(HELP) <with: "\n">)
+            return 0
+        "teach" =>
+            print(join(TEACH) <with: "\n">)
+            return 0
+        "mcp" =>
+            let home = runs.home_folder()
+            runs.prepare(home)
+            mcp.serve(home, VERSION)
+            return 0
+        "watch" =>
+            watching.follow(runs.home_folder(), rest.contains("--once"))
+            return 0
+        "do" | "wait" | "type" | "stop" | "read" | "undo" => return one(name, rest)
+        _ =>
+            print("trushell: I don't know \"{name}\". trushell help lists what there is") <to: errors>
+            return 2
+
+let NAMES = {"do": ["command"], "wait": ["run"], "type": ["run", "text"], "stop": ["run"], "read": ["run"], "undo": ["run"]}
+let FLAGS = {"--folder": "folder", "--seconds": "seconds", "--until": "until", "--session": "session", "--limit": "limit", "--from": "from", "--to": "to", "--find": "find"}
+
+# The words as the dictionary the tools take, or err(why).
+fn read_words(name, words):
+    let places = NAMES[name]
+    var args = {}
+    var next = 0
+    var i = 0
+    while i < words.length:
+        let word = words[i]
+        if word == "--can-type":
+            args["can_type"] = true
+        else if FLAGS.contains(word):
+            i += 1
+            if i >= words.length:
+                return err("{word} needs something after it")
+            args[FLAGS[word]] = words[i]
+        else if next < places.length:
+            args[places[next]] = word
+            next += 1
+        else:
+            return err("I don't know what to do with \"{word}\". Put the whole line in one pair of quotes: trushell do 'ls -l'")
+        i += 1
+    if next < places.length and name != "read":
+        return err("{name} needs {join(places) <with: " and ">}: trushell help shows how")
+    return ok(args)
+
+fn one(name, words):
+    let home = runs.home_folder()
+    match read_words(name, words):
+        err(why) =>
+            print("trushell: {why}") <to: errors>
+            return 2
+        ok(args) =>
+            let session = system.env("TRUSHELL_SESSION") or else "main"
+            let tool = if name == "do": "run" else: name
+            runs.prepare(home)
+            var begun = tools.begin(home, tool, args, session)
+            if kind(begun) == "Said":
+                print(begun.words)
+                return if begun.bad: 2 else: 0
+            let why = agent.wait_out(home, begun.watch)
+            print(tools.finish(home, begun, why).words)
+            # The run's own code, so `trushell do 'make' && ...` works.
+            let code = begun.watch.run["code"]
+            return if code == nothing: 0 else: if code < 0: 1 else: code
+
+test "words become what the tools take":
+    expect read_words("do", ["ls -l", "--seconds", "5", "--can-type"]) == ok({"command": "ls -l", "seconds": "5", "can_type": true})
+    expect read_words("type", ["3", "yes"]) == ok({"run": "3", "text": "yes"})
+    expect read_words("read", []) == ok({})
+    expect read_words("wait", []) == err("wait needs run: trushell help shows how")

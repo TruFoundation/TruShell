@@ -1,0 +1,58 @@
+# Reading the startup files of other shells (.bashrc and friends), and
+# warning about the lines that use their own syntax.
+#
+# The same as TruShell's src/dotfiles.rs.
+
+use files
+
+type Import:
+    path: text
+    commands: list
+    warnings: list
+
+let STARTUP_FILES = [".bashrc", ".bash_profile", ".profile", ".zshrc", ".zprofile"]
+let NEEDS_A_SHIM = ["export ", "alias ", "source ", "set -o"]
+
+# Every startup file in the home folder, with its commands and warnings.
+fn import_all(home):
+    var found = []
+    for name in STARTUP_FILES:
+        let path = "{home}/{name}"
+        if files.exists(path):
+            let contents = files.read(path)
+            found.add(Import(path, commands_in(contents), lint(path, contents)))
+    return found
+
+# A warning for each line that uses syntax only bash or zsh understand.
+fn lint(path, contents):
+    var warnings = []
+    let lines = contents.lines()
+    for i in 0...lines.length - 1:
+        let line = lines[i].trim()
+        if line != "" and not line.starts_with("#"):
+            let lowered = line.lower()
+            if filter(NEEDS_A_SHIM, fn(start) = lowered.starts_with(start)).length > 0:
+                warnings.add("{path}:{i + 1} uses shell syntax that may need a compatibility shim: {line}")
+    return warnings
+
+# The lines that aren't empty or comments.
+fn commands_in(contents):
+    let lines = map(contents.lines(), fn(line) = line.trim())
+    return filter(lines, fn(line) = line != "" and not line.starts_with("#"))
+
+test "lints common bash and zsh syntax":
+    let warnings = lint("/tmp/example.bashrc", "export PATH=\"$HOME/bin:$PATH\"\nalias ll='ls -la'\nsource ~/.bashrc\nset -o vi\n")
+    expect warnings.length == 4
+    expect warnings[0].contains("export")
+    expect warnings[3].contains("set -o")
+    expect warnings[1] == "/tmp/example.bashrc:2 uses shell syntax that may need a compatibility shim: alias ll='ls -la'"
+
+test "imports commands from startup files":
+    let home = files.temp_folder()
+    files.write("{home}/.bashrc", "echo loaded\n# comment\nexport PATH=$PATH\n")
+    let imports = import_all(home)
+    expect imports.length == 1
+    expect imports[0].path.ends_with(".bashrc")
+    expect imports[0].commands == ["echo loaded", "export PATH=$PATH"]
+    expect imports[0].warnings[0].contains("export")
+    files.delete_folder(home)

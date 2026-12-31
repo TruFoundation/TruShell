@@ -1,0 +1,302 @@
+# The line editor: arrow keys, history and the usual Emacs keys, like
+# the reedline editor TruShell uses. Reads keys with system.read_key.
+#
+#   left right home end      move (also Ctrl-B, Ctrl-F, Ctrl-A, Ctrl-E)
+#   up down                  older and newer lines from history (Ctrl-P, Ctrl-N)
+#   backspace delete         remove a character (Ctrl-H, Ctrl-D in a line)
+#   Ctrl-K Ctrl-U Ctrl-W     remove to the end, to the start, the word before
+#   alt-b alt-f              a word left, a word right
+#   Tab                      finish a command's or file's name
+#   Ctrl-R                   search history; Enter takes it, Escape leaves
+#   Ctrl-L                   clear the screen
+#   Ctrl-C                   drop the line
+#   Ctrl-D                   on an empty line, end
+
+use files
+use system
+use complete
+
+let HISTORY_SIZE = 1000
+
+type Editor:
+    text: text = ""
+    at: number = 0              # where the cursor is, in characters
+    history: list = []          # oldest first
+    place: number = -1          # which history line is shown; -1: the new one
+    saved: text = ""            # what was typed before going into history
+    searching: bool = false
+    query: text = ""
+    found: number = -1          # the history line the search found
+    choices: list = []          # what Tab could mean, to show once
+
+fn editor(history) = Editor(history: history)
+
+# What a key does to the line. Gives back "more" (keep reading), "done"
+# (the line is ready), "end" (Ctrl-D on an empty line), "drop" (Ctrl-C)
+# or "clear" (Ctrl-L).
+fn press(ed, key):
+    if ed.searching:
+        return search_key(ed, key)
+    if key == nothing:
+        if ed.text == "":
+            return "end"
+        return "done"
+    match key:
+        "enter" => return "done"
+        "ctrl-c" => return "drop"
+        "ctrl-l" => return "clear"
+        "ctrl-d" =>
+            if ed.text == "":
+                return "end"
+            remove_at(ed, ed.at)
+        "left" | "ctrl-b" =>
+            if ed.at > 0:
+                ed.at -= 1
+        "right" | "ctrl-f" =>
+            if ed.at < ed.text.length:
+                ed.at += 1
+        "home" | "ctrl-a" => ed.at = 0
+        "end" | "ctrl-e" => ed.at = ed.text.length
+        "alt-b" | "ctrl-left" => ed.at = word_start(ed.text, ed.at)
+        "alt-f" | "ctrl-right" => ed.at = word_end(ed.text, ed.at)
+        "backspace" | "ctrl-h" =>
+            if ed.at > 0:
+                ed.at -= 1
+                remove_at(ed, ed.at)
+        "delete" => remove_at(ed, ed.at)
+        "ctrl-k" => ed.text = ed.text.slice(0, ed.at)
+        "ctrl-u" =>
+            ed.text = ed.text.slice(ed.at, ed.text.length)
+            ed.at = 0
+        "ctrl-w" =>
+            let start = word_start(ed.text, ed.at)
+            ed.text = ed.text.slice(0, start) + ed.text.slice(ed.at, ed.text.length)
+            ed.at = start
+        "tab" =>
+            let done = complete.finish(ed.text, ed.at)
+            ed.text = done.text
+            ed.at = done.at
+            ed.choices = done.choices
+        "up" | "ctrl-p" => older(ed)
+        "down" | "ctrl-n" => newer(ed)
+        "ctrl-r" =>
+            ed.searching = true
+            ed.query = ""
+            ed.found = -1
+        _ =>
+            if key.length == 1:
+                ed.text = ed.text.slice(0, ed.at) + key + ed.text.slice(ed.at, ed.text.length)
+                ed.at += 1
+    return "more"
+
+fn remove_at(ed, i):
+    if i >= 0 and i < ed.text.length:
+        ed.text = ed.text.slice(0, i) + ed.text.slice(i + 1, ed.text.length)
+
+# Where the word before the cursor starts (spaces before it skipped).
+fn word_start(t, at):
+    var i = at
+    while i > 0 and t[i - 1] == " ":
+        i -= 1
+    while i > 0 and t[i - 1] != " ":
+        i -= 1
+    return i
+
+fn word_end(t, at):
+    var i = at
+    while i < t.length and t[i] == " ":
+        i += 1
+    while i < t.length and t[i] != " ":
+        i += 1
+    return i
+
+fn older(ed):
+    if ed.history.length == 0 or ed.place == 0:
+        return nothing
+    if ed.place == -1:
+        ed.saved = ed.text
+        ed.place = ed.history.length - 1
+    else:
+        ed.place -= 1
+    ed.text = ed.history[ed.place]
+    ed.at = ed.text.length
+
+fn newer(ed):
+    if ed.place == -1:
+        return nothing
+    if ed.place == ed.history.length - 1:
+        ed.place = -1
+        ed.text = ed.saved
+    else:
+        ed.place += 1
+        ed.text = ed.history[ed.place]
+    ed.at = ed.text.length
+
+# Ctrl-R: each key typed narrows the search; Ctrl-R again finds an older
+# match; Enter takes the match; Escape or Ctrl-G goes back to the line.
+fn search_key(ed, key):
+    match key:
+        "enter" =>
+            take_match(ed)
+            return "done"
+        "escape" | "ctrl-g" | "ctrl-c" =>
+            ed.searching = false
+            return "more"
+        "ctrl-r" => ed.found = find_older(ed.history, ed.query, ed.found)
+        "backspace" =>
+            if ed.query.length > 0:
+                ed.query = ed.query.slice(0, ed.query.length - 1)
+            ed.found = find_older(ed.history, ed.query, -1)
+        _ =>
+            if key != nothing and key.length == 1:
+                ed.query += key
+                ed.found = find_older(ed.history, ed.query, -1)
+            else:
+                # Any other key takes the match and does what it does.
+                take_match(ed)
+                return press(ed, key)
+    return "more"
+
+fn take_match(ed):
+    ed.searching = false
+    if ed.found >= 0:
+        ed.text = ed.history[ed.found]
+        ed.at = ed.text.length
+
+# The newest history line before `before` (-1: from the newest) holding `query`.
+fn find_older(history, query, before):
+    var i = history.length - 1
+    if before >= 0:
+        i = before - 1
+    while i >= 0:
+        if query != "" and history[i].contains(query):
+            return i
+        i -= 1
+    return -1
+
+# What the screen line shows: the prompt and the line, or the search.
+fn shown(ed, prompt):
+    if ed.searching:
+        var match_text = ""
+        if ed.found >= 0:
+            match_text = ed.history[ed.found]
+        return ["(reverse-i-search)`{ed.query}': {match_text}", 0]
+    return [prompt + ed.text, ed.text.length - ed.at]
+
+# Read a line, showing it as it's typed. Nothing at the end (Ctrl-D).
+fn read_line(prompt, history):
+    var ed = editor(history)
+    print(prompt) <end: nothing>
+    var going = true
+    while going:
+        let what = press(ed, system.read_key())
+        if what == "more":
+            if ed.choices.length > 0:
+                print("")
+                print(join(take(ed.choices, 60)) <with: "  ">)
+                ed.choices = []
+            let view = shown(ed, prompt)
+            var back = ""
+            if view[1] > 0:
+                back = "\u{1b}[{view[1]}D"
+            print("\r{view[0]}\u{1b}[K{back}") <end: nothing>
+        else if what == "clear":
+            print("\u{1b}[H\u{1b}[2J{prompt}{ed.text}") <end: nothing>
+        else if what == "drop":
+            print("^C")
+            ed = editor(history)
+            print(prompt) <end: nothing>
+        else:
+            going = false
+            if what == "done" and ed.searching == false:
+                print("\r{prompt}{ed.text}\u{1b}[K")
+            if what == "end":
+                return nothing
+    return ed.text
+
+# ---- history, kept in a file between sessions
+
+fn load_history(path):
+    if path == nothing or not files.exists(path):
+        return []
+    let lines = filter(files.lines(path), fn(l) = l != "")
+    if lines.length > HISTORY_SIZE:
+        return lines.slice(lines.length - HISTORY_SIZE, lines.length)
+    return lines
+
+# Add a line to the history and its file; a line the same as the last isn't
+# added again. The file is made readable only by its owner, as TruShell does.
+fn remember(history, path, line):
+    if line == "" or (history.length > 0 and history[history.length - 1] == line):
+        return nothing
+    history.add(line)
+    if history.length > HISTORY_SIZE:
+        history.remove(history[0])
+    if path == nothing:
+        return nothing
+    let is_new = not files.exists(path)
+    files.append(path, line + "\n")
+    if is_new:
+        system.run(["chmod", "600", path], {})
+
+# ---- tests
+
+fn typed(ed, keys):
+    var last = "more"
+    for k in keys:
+        last = press(ed, k)
+    return last
+
+test "typing, moving and removing":
+    var ed = editor([])
+    expect typed(ed, ["l", "s", " ", "-", "l"]) == "more"
+    expect ed.text == "ls -l"
+    typed(ed, ["home", "right", "right", "delete", "end", "backspace"])
+    expect ed.text == "ls-"
+    typed(ed, ["ctrl-a", "x"])
+    expect ed.text == "xls-" and ed.at == 1
+    expect typed(ed, ["enter"]) == "done"
+
+test "words and the kill keys":
+    var ed = editor([])
+    typed(ed, ["e", "c", "h", "o", " ", "a", "b", " ", "c", "d"])
+    typed(ed, ["ctrl-w"])
+    expect ed.text == "echo ab "
+    typed(ed, ["alt-b", "ctrl-k"])
+    expect ed.text == "echo "
+    typed(ed, ["x", "ctrl-u"])
+    expect ed.text == "" and ed.at == 0
+
+test "history, up and down":
+    var ed = editor(["one", "two"])
+    typed(ed, ["n", "e", "w"])
+    typed(ed, ["up"])
+    expect ed.text == "two"
+    typed(ed, ["up", "up"])
+    expect ed.text == "one"
+    typed(ed, ["down", "down"])
+    expect ed.text == "new"
+
+test "searching history":
+    var ed = editor(["make test", "ls", "make build", "cd src"])
+    typed(ed, ["ctrl-r", "m", "a"])
+    expect ed.history[ed.found] == "make build"
+    typed(ed, ["ctrl-r"])
+    expect ed.history[ed.found] == "make test"
+    expect typed(ed, ["enter"]) == "done"
+    expect ed.text == "make test"
+
+test "Ctrl-D, Ctrl-C and the end of input":
+    expect typed(editor([]), ["ctrl-d"]) == "end"
+    expect typed(editor([]), [nothing]) == "end"
+    expect typed(editor([]), ["a", nothing]) == "done"
+    expect typed(editor([]), ["a", "ctrl-c"]) == "drop"
+
+test "the history file":
+    let path = "{files.temp_folder()}/history"
+    var history = []
+    remember(history, path, "ls")
+    remember(history, path, "ls")
+    remember(history, path, "pwd")
+    expect history == ["ls", "pwd"]
+    expect load_history(path) == ["ls", "pwd"]

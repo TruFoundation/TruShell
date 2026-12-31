@@ -1,0 +1,340 @@
+# Making a program's output short enough for an AI agent, without hiding
+# anything quietly: whatever is left out is marked with its line numbers,
+# so the agent can ask for exactly those lines.
+#
+# Lines are numbered after colours and progress bars are taken out, and
+# every function here keeps those numbers.
+
+# One line to show. `count` is how many lines it stands for: 1, or more
+# when a run of alike lines was folded into this one.
+type Line:
+    at: number
+    text: text
+    count: number = 1
+
+let ESC = "\u{1b}"
+
+# Words that begin or end lines which only say that things are going well.
+# Only runs of these are folded, never a program's own data.
+let PROGRESS_STARTS = ["compiling", "downloading", "downloaded", "installing", "installed", "fetching", "unpacking", "selecting", "preparing", "collecting", "requirement", "using", "get:", "hit:", "receiving", "resolving", "counting", "compressing", "remote:", "checking", "fresh", "extracting", "pulling", "copying", "building", "linking", "adding", "added", "ok", "✓", "✔", "pass", "[info]", "setting", "processing", "updating", "removing", "adding:", "inflating:", "transforming"]
+let PROGRESS_ENDS = ["ok", "passed", "pass", "✓", "✔", "done"]
+
+# Words that make a line worth keeping when the output is too long.
+let TROUBLE = "[Ee]rror|ERROR|[Ff]ail|FAIL|[Pp]anic|[Ee]xception|Traceback|[Ww]arning|WARN|[Ff]atal|[Dd]enied|[Nn]ot found|[Aa]ssert|[Uu]ndefined|[Uu]nresolved|✗|✕|✘"
+
+# Programs whose output is something to read, not a report on their work.
+# Theirs is never folded, only cut when it's too long.
+let READERS = ["cat", "head", "tail", "sed", "awk", "grep", "rg", "less", "more", "ls", "find", "fd", "tree", "diff", "jq", "nl", "strings", "git diff", "git show", "git log", "git grep"]
+
+# ---- taking out what only a screen needs
+
+# Colours and cursor moves, and what a progress bar wrote over.
+fn plain(raw):
+    var out = raw
+    if out.contains(ESC):
+        out = without_codes(out)
+    if out.contains("\r"):
+        out = out.replace("\r\n", "\n")
+        if out.contains("\r"):
+            out = join(map(out.split("\n"), last_drawn)) <with: "\n">
+    if out.contains("\u{8}"):
+        out = without_backspaces(out)
+    if out.contains("\u{0}"):
+        out = out.replace("\u{0}", "")
+    return out
+
+fn without_codes(raw):
+    let pieces = raw.split(ESC)
+    var out = [pieces[0]]
+    for i in 1...pieces.length - 1:
+        out.add(after_code(pieces[i]))
+    return join(out) <with: "">
+
+# What follows one escape code: ESC [ ... letter, ESC ] ... bell, or ESC and
+# one character.
+fn after_code(piece):
+    if piece == "":
+        return ""
+    if piece.starts_with("["):
+        let code = piece.find_all("^\\[[0-9;?<=>!]*[ -/]*[@-~]")
+        if code.length > 0:
+            return piece.slice(code[0].length)
+        return ""
+    if piece.starts_with("]"):
+        let bell = piece.find("\u{7}")
+        if bell != nothing and bell >= 0:
+            return piece.slice(bell + 1)
+        return ""
+    if piece.starts_with("(") or piece.starts_with(")"):
+        return piece.slice(2)
+    if piece.starts_with("\\"):
+        return piece.slice(1)
+    return piece.slice(1)
+
+# A line drawn over and over with \r: only what it said last.
+fn last_drawn(line):
+    if not line.contains("\r"):
+        return line
+    var last = ""
+    for part in line.split("\r"):
+        if part.trim() != "":
+            last = part
+    return last
+
+fn without_backspaces(raw):
+    var out = []
+    for line in raw.split("\n"):
+        if line.contains("\u{8}"):
+            var kept = ""
+            for c in line:
+                if c == "\u{8}":
+                    kept = kept.slice(0, max([kept.length - 1, 0]))
+                else:
+                    kept += c
+            out.add(kept)
+        else:
+            out.add(line)
+    return join(out) <with: "\n">
+
+# The numbered lines of some text. The new line at the end isn't one more.
+fn numbered(words):
+    var out = []
+    if words == "":
+        return out
+    var body = words
+    if body.ends_with("\n"):
+        body = body.slice(0, body.length - 1)
+    var at = 0
+    for line in body.split("\n"):
+        at += 1
+        out.add(Line(at, line))
+    return out
+
+# ---- secrets
+
+# Keys and tokens with a shape that's easy to know. This catches slips; it
+# can't know every secret.
+let SECRETS = "sk-ant-[A-Za-z0-9_-]+|sk-proj-[A-Za-z0-9_-]+|sk_live_[A-Za-z0-9]+|rk_live_[A-Za-z0-9]+|ghp_[A-Za-z0-9]+|gho_[A-Za-z0-9]+|ghs_[A-Za-z0-9]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|xoxb-[A-Za-z0-9-]+|xoxp-[A-Za-z0-9-]+|AKIA[A-Z0-9]+|AIza[A-Za-z0-9_-]+|npm_[A-Za-z0-9]+"
+let SECRET_STARTS = ["sk-", "k_live_", "gh", "glpat-", "xox", "AKIA", "AIza", "npm_"]
+
+# The text with secrets hidden, and how many there were.
+fn hide_secrets(words):
+    var out = words
+    var count = 0
+    if not maybe_secret(words):
+        return [out, 0]
+    for found in words.find_all(SECRETS):
+        if found.length >= 20 and out.contains(found):
+            out = out.replace(found, "[secret hidden: {found.slice(0, 4)}...]")
+            count += 1
+    let begin = "PRIVATE KEY-----"
+    if out.contains("-----BEGIN") and out.contains(begin):
+        var kept = []
+        var inside = false
+        for line in out.split("\n"):
+            if line.contains("-----BEGIN") and line.contains(begin):
+                inside = true
+                count += 1
+                kept.add("[secret hidden: a private key]")
+            else if inside:
+                if line.contains("-----END"):
+                    inside = false
+                kept.add("")    # so the lines after it keep their numbers
+            else:
+                kept.add(line)
+        out = join(kept) <with: "\n">
+    return [out, count]
+
+fn maybe_secret(words):
+    for s in SECRET_STARTS:
+        if words.contains(s):
+            return true
+    return words.contains("PRIVATE KEY-----")
+
+# ---- folding runs of alike lines
+
+fn in_trouble(line) = line.find_all(TROUBLE).length > 0
+
+# What makes two lines alike: the same words, or both reports of progress.
+fn progress_kind(line):
+    let words = line.lower().words()
+    if words.length == 0 or in_trouble(line):
+        return ""
+    let first = words[0]
+    if PROGRESS_STARTS.contains(first):
+        return "start {first}"
+    if first.starts_with("get:") or first.starts_with("hit:"):
+        return "start get"
+    let last = words[words.length - 1]
+    if words.length > 1 and PROGRESS_ENDS.contains(last):
+        return "end {last}"
+    if words.length > 1 and PROGRESS_ENDS.contains(words[1]):
+        return "second {words[1]}"
+    return ""
+
+# Runs of 4 or more alike lines become the first, the last, and a count.
+fn fold(lines):
+    var out = []
+    var i = 0
+    while i < lines.length:
+        var j = i + 1
+        let same = lines[i].text
+        while j < lines.length and lines[j].text == same:
+            j += 1
+        if j - i < 4:
+            j = i + 1
+            let sort_of = progress_kind(same)
+            if sort_of != "":
+                while j < lines.length and progress_kind(lines[j].text) == sort_of:
+                    j += 1
+        let run = j - i
+        if run >= 4:
+            if lines[j - 1].text == same:
+                out.add(Line(lines[i].at, same))
+                out.add(Line(lines[i].at + 1, "[the same line {run - 1} more times]", run - 1))
+            else:
+                out.add(Line(lines[i].at, same))
+                out.add(Line(lines[i].at + 1, "[{run - 2} more like this, lines {lines[i].at + 1} to {lines[j - 1].at - 1}]", run - 2))
+                out.add(lines[j - 1])
+        else:
+            for k in i...j - 1:
+                out.add(lines[k])
+        i = j
+    return out
+
+# ---- fitting
+
+fn size_of(lines):
+    var total = 0
+    for line in lines:
+        total += line.text.length + 1
+    return total
+
+fn cut_long(line, most):
+    if line.text.length <= most:
+        return line
+    let left = line.text.length - most
+    return Line(line.at, "{line.text.slice(0, most)} [... {left} more characters in line {line.at}]", line.count)
+
+# At most about `limit` characters: the start, the end, and lines about
+# trouble from between, with a marker wherever something is left out.
+# `more` says how to see the rest, like "read run 7".
+fn fit(lines, limit, more):
+    if size_of(lines) <= limit:
+        return map(lines, fn(l) = l.text)
+    let short = map(lines, fn(l) = cut_long(l, 400))
+    var keep = {}
+    var used = 0
+    # The start: a quarter of the room.
+    var i = 0
+    while i < short.length and used + short[i].text.length < limit * 0.25:
+        keep[i] = true
+        used += short[i].text.length + 1
+        i += 1
+    # The end: up to three quarters, less what the trouble takes.
+    var trouble = []
+    var trouble_size = 0
+    var k = i
+    while k < short.length and trouble_size < limit * 0.3:
+        if in_trouble(short[k].text):
+            # And the two lines after, which often say where.
+            for near in k...min([k + 2, short.length - 1]):
+                if trouble.length == 0 or trouble[trouble.length - 1] < near:
+                    trouble.add(near)
+                    trouble_size += short[near].text.length + 1
+        k += 1
+    var end_room = limit - used - trouble_size
+    var j = short.length - 1
+    while j >= i and short[j].text.length < end_room:
+        keep[j] = true
+        end_room -= short[j].text.length + 1
+        j -= 1
+    for t in trouble:
+        keep[t] = true
+    var out = []
+    var gap_from = -1
+    for n in 0...short.length - 1:
+        if keep.contains(n):
+            if gap_from >= 0:
+                out.add(gap(short[gap_from].at, short[n - 1].at + short[n - 1].count - 1, more))
+                gap_from = -1
+            out.add(short[n].text)
+        else if gap_from < 0:
+            gap_from = n
+    if gap_from >= 0:
+        let last = short[short.length - 1]
+        out.add(gap(short[gap_from].at, last.at + last.count - 1, more))
+    return out
+
+fn gap(from, to, more):
+    if from == to:
+        return "[... line {from} not shown: {more} ...]"
+    return "[... lines {from} to {to} not shown: {more} ...]"
+
+# Is this line only for reading something? Then its output is never folded.
+fn is_reader(line):
+    # Its last part is what printed most: `cd src && git log | head`.
+    var last = line.replace("&&", "|").replace(";", "|").replace("\n", "|")
+    if last.contains("|"):
+        let parts = filter(last.split("|"), fn(p) = p.trim() != "")
+        if parts.length > 0:
+            last = parts[parts.length - 1]
+    let words = last.trim().words()
+    if words.length == 0:
+        return false
+    if READERS.contains(words[0]):
+        return true
+    return words.length > 1 and READERS.contains("{words[0]} {words[1]}")
+
+# ---- tests
+
+test "colours, titles and progress bars go":
+    expect plain("a\u{1b}[31mred\u{1b}[0m b") == "ared b"
+    expect plain("\u{1b}]0;title\u{7}hello") == "hello"
+    expect plain("10%\r50%\r100%\nend\r\n") == "100%\nend\n"
+    expect plain("ab\u{8}c") == "ac"
+    expect plain("\u{1b}[?25l\u{1b}[2Khi\u{1b}[?25h") == "hi"
+
+test "runs of progress fold, and trouble never does":
+    let lines = numbered("Compiling a\nCompiling b\nCompiling c\nCompiling d\nCompiling e\nerror: no\nx\n")
+    expect map(fold(lines), fn(l) = l.text) == ["Compiling a", "[3 more like this, lines 2 to 4]", "Compiling e", "error: no", "x"]
+    let same = numbered("wait\nwait\nwait\nwait\nwait\n")
+    expect map(fold(same), fn(l) = l.text) == ["wait", "[the same line 4 more times]"]
+    let tests = numbered("test a ... ok\ntest b ... ok\ntest c ... FAILED\ntest d ... ok\n")
+    expect fold(tests).length == 4
+    expect fold(numbered("one\ntwo\nthree\nfour\nfive")).length == 5
+
+test "too much output keeps the start, the end and the trouble":
+    var lines = []
+    for i in 1...1000:
+        lines.add(if i == 500: "error: disk full" else: else_line(i))
+    let out = fit(numbered(join(lines) <with: "\n">), 1000, "read run 7")
+    let all = join(out) <with: "\n">
+    expect all.length < 1200
+    expect out[0] == "line 1"
+    expect out[out.length - 1] == "line 1000"
+    expect out.contains("error: disk full")
+    expect all.contains("not shown: read run 7")
+
+fn else_line(i) = "line {i}"
+
+test "a long line is cut, and says so":
+    let out = fit(numbered("start\n{"x".repeat(5000)}\nend"), 1000, "read run 1")
+    expect out[1].contains("[... 4600 more characters in line 2]")
+    expect out[2] == "end"
+
+test "secrets are hidden":
+    let r = hide_secrets("key=ghp_abcdefghijklmnopqrstuvwxyz0123 ok")
+    expect r[0] == "key=[secret hidden: ghp_...] ok"
+    expect r[1] == 1
+    expect hide_secrets("sk-learn is fine")[1] == 0
+    let key = hide_secrets("a\n-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----\nb")
+    expect key[0] == "a\n[secret hidden: a private key]\n\n\nb"
+
+test "what only reads is never folded":
+    expect is_reader("cat notes.txt")
+    expect is_reader("git diff HEAD~1")
+    expect is_reader("ps aux | grep node")
+    expect is_reader("cd src && cat a.py")
+    expect not is_reader("npm test")
+    expect not is_reader("cat list | xargs npm install")

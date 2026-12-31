@@ -1,0 +1,398 @@
+# Runs: each command an AI agent gives becomes a numbered run, with a
+# folder of its own under ~/.trushell/runs that holds the line, everything
+# it printed, and how it ended.
+#
+# A run lives on its own, apart from the program that started it. That is
+# why a command that takes long never blocks the agent: the shell stops
+# waiting, the run goes on, and any later call can look at it, type into
+# it or stop it.
+#
+# The lines are run by bash, because bash is what AI agents write. The
+# shell around it keeps the folder and the environment between runs, the
+# way a terminal does.
+
+use files
+use json
+use system
+use time
+use guard
+use saves
+
+# What the shell knows about one run.
+dict Run:
+    id: number
+    line: text
+    session: text
+    folder: text
+    started: number
+    can_type: bool
+    pid: number
+    root: text or nothing
+    before: text or nothing
+    after: text or nothing
+    problem: text or nothing
+    code: number or nothing
+    seconds: number or nothing
+    left: bool
+
+# left: it ended, but something it started was still going. root is the folder whose files were saved; before and after are the saves
+# from around the run; problem says why nothing was saved. code and seconds
+# are nothing until the run is over.
+
+# Runs older than this are cleared away, in days.
+let KEEP_DAYS = 7
+
+# ---- the two small bash scripts every run goes through
+
+# The outer one is what stays until the run is over: it notes its own
+# number, runs the line, and writes down how it ended.
+let OUTER = [
+    "# Made by TruShell. $1 is the run's folder, $2 its session's file, $3 its folder.",
+    "if [ -p \"$1/in\" ]; then exec 3<>\"$1/in\"; else exec 3</dev/null; fi",
+    "bash \"$\{0%/*\}/line.sh\" \"$@\" <&3 3<&- >\"$1/out\" 2>&1",
+    "echo $? > \"$1/code.part\"",
+    "mv \"$1/code.part\" \"$1/code\"",
+]
+
+# The inner one sets the stage and runs the line itself. Names start with
+# __ts_ so they don't meet the line's own. While the line runs, only the
+# variables that differ from the start are kept for the session.
+let INNER = [
+    "# Made by TruShell. Runs one line, and keeps the folder and environment for the next.",
+    "__ts_dir=$1 __ts_session=$2 __ts_folder=$3",
+    "shift $#",
+    "export TERM=dumb PAGER=cat GIT_PAGER=cat MANPAGER=cat NO_COLOR=1 PYTHONUNBUFFERED=1",
+    "export DEBIAN_FRONTEND=noninteractive PIP_DISABLE_PIP_VERSION_CHECK=1 NPM_CONFIG_FUND=false NPM_CONFIG_UPDATE_NOTIFIER=false",
+    "if [ ! -p \"$__ts_dir/in\" ]; then export GIT_TERMINAL_PROMPT=0 GIT_EDITOR=true; fi",
+    "unset FORCE_COLOR CLICOLOR_FORCE",
+    "for __ts_v in $(compgen -e); do eval \"__ts_was_$__ts_v=\\$$__ts_v\"; done",
+    "if [ -f \"$__ts_session\" ]; then . \"$__ts_session\"; fi",
+    "if [ -n \"$__ts_folder\" ]; then cd -- \"$__ts_folder\" || exit 1; fi",
+    "__ts_keep() \{",
+    "    __ts_end=$?",
+    "    trap - EXIT",
+    "    set +eux",
+    "    echo \"$\{__ts_parts[*]\}\" > \"$__ts_dir/parts\"",
+    "    \{",
+    "        printf 'cd -- %q\\n' \"$PWD\"",
+    "        for __ts_v in $(compgen -e); do",
+    "            case $__ts_v in __ts_*|PWD|OLDPWD|SHLVL|_) continue;; esac",
+    "            __ts_w=__ts_was_$__ts_v",
+    "            if [ -z \"$\{!__ts_w+x\}\" ] || [ \"$\{!__ts_w\}\" != \"$\{!__ts_v\}\" ]; then",
+    "                printf 'export %s=%q\\n' \"$__ts_v\" \"$\{!__ts_v\}\"",
+    "            fi",
+    "        done",
+    "        for __ts_w in $\{!__ts_was_*\}; do",
+    "            __ts_v=$\{__ts_w#__ts_was_\}",
+    "            case $__ts_v in PWD|OLDPWD|SHLVL|_) continue;; esac",
+    "            if [ -z \"$\{!__ts_v+x\}\" ]; then printf 'unset %s\\n' \"$__ts_v\"; fi",
+    "        done",
+    "    \} > \"$__ts_dir/state\"",
+    "    # Only a run the agent waited for moves its session on.",
+    "    if [ -e \"$__ts_dir/late\" ]; then rm -f \"$__ts_dir/state\"; else mv \"$__ts_dir/state\" \"$__ts_session\"; fi",
+    "    exit $__ts_end",
+    "\}",
+    "umask \"$(cat \"$__ts_dir/umask\")\"",
+    "trap __ts_keep EXIT",
+    ". \"$__ts_dir/line\"",
+    "exit $?",
+]
+
+# After the line itself: how each part of its last pipe ended, since
+# `tests | tail` would otherwise hide that the tests failed.
+let AFTER_LINE = "\n__ts_code=$? __ts_parts=(\"$\{PIPESTATUS[@]\}\"); (exit $__ts_code)\n"
+
+# Starts the outer script in a session of its own (setsid), so nothing here
+# ends the run, and stopping it stops all it started. macOS has no setsid
+# program; perl does the same there.
+let LAUNCH = join([
+    "umask > \"$1/umask\"; umask 077",
+    "if command -v setsid >/dev/null",
+    "then setsid bash \"$0\" \"$@\" </dev/null >/dev/null 2>&1 &",
+    "else perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' bash \"$0\" \"$@\" </dev/null >/dev/null 2>&1 &",
+    "fi",
+    "echo $!",
+]) <with: "\n">
+
+# Asks a run and all it started to end, and after two seconds makes them.
+let STOP = join([
+    "kill -TERM -- \"-$1\" 2>/dev/null || exit 0",
+    "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20",
+    "do kill -0 -- \"-$1\" 2>/dev/null || exit 0; sleep 0.1; done",
+    "kill -KILL -- \"-$1\" 2>/dev/null",
+    "exit 0",
+]) <with: "\n">
+
+# On Linux: is any program of this run in the middle of reading its input?
+let READING = join([
+    "for p in $(pgrep -s \"$1\")",
+    "do read -r a b rest 2>/dev/null < /proc/$p/syscall",
+    "case \"$a $b\" in \"0 0x0\"|\"63 0x0\") exit 0;; esac; done",
+    "exit 1",
+]) <with: "\n">
+
+fn bash(script, words, options = {}) = system.run(["bash", "-c", script, "trushell"] + words, options)
+
+# ---- where things are
+
+fn home_folder():
+    let chosen = system.env("TRUSHELL_HOME")
+    if chosen != nothing and chosen != "":
+        return chosen
+    let user = system.env("HOME")
+    if user == nothing:
+        stop("TruShell needs HOME or TRUSHELL_HOME to be set, to know where to keep its runs")
+    return "{user}/.trushell"
+
+# Make the shell's own folder if it isn't there: readable only by its owner,
+# since what programs print can be private.
+fn prepare(home):
+    if not files.exists("{home}/runs"):
+        files.make_folder("{home}/runs")
+        files.make_folder("{home}/sessions")
+        files.make_folder("{home}/saves")
+        system.run(["chmod", "700", home], {})
+    for script in [["run.sh", OUTER], ["line.sh", INNER]]:
+        let path = "{home}/{script[0]}"
+        let words = join(script[1]) <with: "\n"> + "\n"
+        if not files.exists(path) or files.read(path) != words:
+            # Moved into place whole: another shell may be reading it.
+            let fresh = "{path}.{round(time.seconds() * 1000000)}"
+            files.write(fresh, words)
+            files.move(fresh, path)
+
+fn dir_of(home, id) = "{home}/runs/{id}"
+
+# ---- starting
+
+# Start a line, and give back its Run. `folder` "" means where the session is.
+fn start(home, line, session, folder, can_type):
+    prepare(home)
+    if not session.matches("[A-Za-z0-9_-]+"):
+        return err("a session's name can have letters, digits, - and _, not \"{session}\"")
+    if line.trim() == "":
+        return err("not run: there's no command")
+    let why = guard.refuse(line, home)
+    if why != nothing:
+        return err("not run: {why}. If it's really wanted, a person has to run it")
+    let session_file = "{home}/sessions/{session}"
+    let here = session_folder(session_file)
+    let place = folder_for(folder, here)?
+    let id = new_id(home)?
+    let dir = dir_of(home, id)
+    files.write("{dir}/line", line + AFTER_LINE)
+    if can_type:
+        system.run(["mkfifo", "-m", "600", "{dir}/in"], {})
+    var run = {
+        "id": id, "line": line, "session": session, "folder": place, "started": time.seconds(),
+        "can_type": can_type, "pid": 0, "root": saves.root_of(place, home), "before": nothing, "after": nothing,
+        "problem": nothing, "code": nothing, "seconds": nothing, "left": false,
+    }
+    if run.root == nothing:
+        run.problem = "{place} is too broad a folder"
+    else:
+        match saves.save(run.root, home):
+            ok(tree) => run.before = tree
+            err(reason) => run.problem = reason
+    run.started = time.seconds()
+    let begun = system.run(["bash", "-c", LAUNCH, "{home}/run.sh", dir, session_file, place], {"folder": place})
+    if begun["code"] != 0:
+        return err("couldn't start bash: {begun["errors"].trim()}")
+    run.pid = number(begun["output"].trim())
+    write_run(home, run)
+    return ok(run)
+
+fn folder_for(folder, here):
+    var full = here
+    if folder == "~" or folder.starts_with("~/"):
+        full = "{system.env("HOME") or else ""}{folder.slice(1)}"
+    else if folder.starts_with("/"):
+        full = folder
+    else if folder != "":
+        full = "{here}/{folder}"
+    if not files.is_folder(full):
+        if folder == "":
+            return err("not run: the folder this session was in, {full}, is gone. Give a folder to go on from")
+        return err("not run: there's no folder {full}")
+    return ok(files.full_path(full))
+
+# The folder a session is in: what its file says, or where we are.
+fn session_folder(session_file):
+    if files.exists(session_file):
+        let named = files.lines(session_file)
+        if named.length > 0:
+            let quoted = named[0].replace("cd -- ", "")
+            if quoted.matches("[A-Za-z0-9_./-]+"):
+                return quoted
+            # bash wrote it in its own quoting, so bash reads it.
+            return bash("eval \"printf %s $1\"", [quoted])["output"]
+    return system.folder()
+
+# The next free number. mkdir is what makes sure two shells never share one.
+fn new_id(home):
+    var id = 1
+    if files.exists("{home}/next"):
+        let words = files.read("{home}/next").trim()
+        if words.matches("[0-9]+"):
+            id = number(words)
+    while true:
+        let made = system.run(["mkdir", "-m", "700", dir_of(home, id)], {})
+        if made["code"] == 0:
+            files.write("{home}/next", "{id + 1}\n")
+            if id % 50 == 0:
+                clear_old(home)
+            return ok(id)
+        if not files.exists(dir_of(home, id)):
+            return err("couldn't make a folder for the run: {made["errors"].trim()}")
+        id += 1
+
+fn write_run(home, run):
+    let path = "{dir_of(home, run["id"])}/run.json"
+    files.write("{path}.part", json.text(run))
+    files.move("{path}.part", path)
+
+# ---- looking
+
+fn load(home, id):
+    let path = "{dir_of(home, id)}/run.json"
+    if not files.exists(path):
+        return err("there's no run {id}")
+    return Run.from(json.parse(files.read(path)))
+
+# Every run's number, oldest first.
+fn ids(home):
+    if not files.exists("{home}/runs"):
+        return []
+    let names = filter(files.list("{home}/runs"), fn(n) = n.matches("[0-9]+"))
+    return sort(map(names, fn(n) = number(n)))
+
+fn output_size(home, id):
+    let path = "{dir_of(home, id)}/out"
+    if not files.exists(path):
+        return 0
+    return files.size(path)
+
+# Does the run's own process still go? Its number may have been given to
+# another program since, so its command line is checked too.
+fn is_alive(home, run: Run):
+    let r = system.run(["ps", "-o", "args=", "-p", "{run.pid}"], {})
+    return r["output"].contains(dir_of(home, run.id))
+
+# The run as it is now. When it's over, its code is filled in, and the
+# files it changed are saved, once. Code -1: it was
+# stopped, by `stop` or by something else.
+fn look(home, given: Run, check_alive):
+    if given.code != nothing:
+        return given
+    var run = given
+    let code_file = "{dir_of(home, run.id)}/code"
+    if files.exists(code_file):
+        run.code = number(files.read(code_file).trim())
+        run.seconds = max([files.modified(code_file) - run.started, 0])
+    else if check_alive and not is_alive(home, run) and not files.exists(code_file):
+        run.code = -1
+        run.seconds = time.seconds() - run.started
+    if run.code != nothing:
+        run.left = left_running(run)
+        if run.before != nothing:
+            match saves.save(run.root, home):
+                ok(tree) => run.after = tree
+                err(why) => run.problem = why
+        write_run(home, run)
+    return run
+
+# The files a finished run changed.
+fn changed(home, run: Run):
+    if run.before == nothing or run.after == nothing:
+        return []
+    return saves.changes(run.root, home, run.before, run.after)
+
+# Did it leave something running after it ended (`server &`)? The run's own
+# number is also its group's; its first program may still be closing down.
+fn left_running(run: Run):
+    if run.pid <= 1:
+        return false
+    for line in system.run(["ps", "-A", "-o", "pid=,pgid=,stat="], {})["output"].lines():
+        let words = line.words()
+        if words.length == 3 and words[1] == "{run.pid}" and words[0] != words[1] and not words[2].starts_with("Z"):
+            return true
+    return false
+
+# How each part of the last pipe ended, when an earlier part failed and the
+# line as a whole didn't. 141 is a program told to stop early (`yes | head`).
+fn hidden_failure(home, run: Run):
+    let path = "{dir_of(home, run.id)}/parts"
+    if run.code != 0 or not files.exists(path):
+        return nothing
+    let codes = files.read(path).trim().words()
+    if codes.length < 2:
+        return nothing
+    let earlier = filter(codes.slice(0, codes.length - 1), fn(c) = c != "0" and c != "141")
+    if earlier.length == 0:
+        return nothing
+    return codes
+
+# Is the run waiting for someone to type? On Linux the system says so;
+# anywhere, a question left open on the last line is a good sign.
+fn wants_typing(run: Run, output):
+    if not run.can_type:
+        return false
+    if output != "" and not output.ends_with("\n"):
+        return true
+    return files.exists("/proc/self/syscall") and bash(READING, ["{run.pid}"])["code"] == 0
+
+# The agent stopped waiting: from now on this run doesn't move its session.
+fn let_go(home, run: Run):
+    files.write("{dir_of(home, run.id)}/late", "")
+
+# ---- acting
+
+# Type into a run that was started for it.
+fn type_into(home, run: Run, words):
+    if run.code != nothing:
+        return err("run {run.id} is over, so nothing can be typed into it")
+    if not run.can_type:
+        return err("run {run.id} wasn't started with can_type, so nothing can be typed into it")
+    let r = bash("cat > \"$1\"", ["{dir_of(home, run.id)}/in"], {"input": words, "seconds": 5})
+    if r["timed_out"]:
+        return err("run {run.id} isn't reading what's typed")
+    return ok(nothing)
+
+# Stop a run and everything it started, also what it left behind.
+fn stop_run(home, run: Run):
+    if run.pid > 1 and (run.left or (run.code == nothing and is_alive(home, run))):
+        bash(STOP, ["{run.pid}"])
+    if run.left and not left_running(run):
+        let ended = run + {"left": false}
+        write_run(home, ended)
+        return ended
+    return look(home, run, true)
+
+# Put back the files a run changed, as a run of its own, so that can be
+# undone too.
+fn undo(home, run: Run):
+    if run.code == nothing:
+        return err("run {run.id} is still going: stop it first")
+    if run.before == nothing or run.after == nothing:
+        return err("run {run.id} can't be undone: {run.problem or else "its files weren't saved"}")
+    let list = saves.put_back(run.root, home, run.before, run.after)?
+    let id = new_id(home)?
+    let now = saves.save(run.root, home)?
+    files.write("{dir_of(home, id)}/out", "")
+    write_run(home, run + {"id": id, "line": "undo {run.id}", "started": time.seconds(), "before": run.after, "after": now, "pid": 0, "code": 0, "seconds": 0, "can_type": false, "left": false})
+    return ok({"id": id, "changes": saves.said_back(list)})
+
+# Old runs go, but never one that may still be going.
+fn clear_old(home):
+    let old = time.seconds() - KEEP_DAYS * 86400
+    for id in ids(home):
+        match load(home, id):
+            ok(run) =>
+                if run.started < old:
+                    let now = look(home, run, true)
+                    if now.code != nothing and not (now.left and left_running(now)):
+                        files.delete_folder(dir_of(home, id))
+            err(_) => nothing
+    for name in files.list("{home}/saves"):
+        let store = "{home}/saves/{name}"
+        system.run(["git", "prune", "--expire={KEEP_DAYS + 1}.days.ago"], {"env": {"GIT_DIR": store, "GIT_INDEX_FILE": "{store}/index"}, "seconds": 30})

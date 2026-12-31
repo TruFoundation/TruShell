@@ -1,0 +1,74 @@
+# Whole sessions: type lines into the shell, check what it prints.
+# Covers TruShell's own POSIX acceptance criteria (POSIX_COMPATIBILITY_SPEC.md)
+# and the session in its README.
+
+use files
+use system
+
+# The shell's folder, found from here or from tests/.
+fn shell_file():
+    for path in ["trushell.rv", "../trushell.rv"]:
+        if files.exists(path):
+            return files.full_path(path)
+    stop("run the tests from the trushell-rove folder: rove test")
+
+let SHELL = shell_file()
+let HOME = files.temp_folder()
+
+# Run a session with HOME set to an empty folder, so no startup files.
+fn session(lines):
+    return system.run(["rove", "run", SHELL], {"input": lines, "env": {"HOME": HOME}, "seconds": 60})
+
+test "1. cd without arguments goes home":
+    let r = session("cd\npwd\nexit\n")
+    expect r["code"] == 0
+    expect r["output"].contains(files.full_path(HOME))
+
+test "2. quoted arguments stay whole":
+    let r = session("printf '%s|%s\\n' 'a b' c\nexit\n")
+    expect r["output"].contains("a b|c")
+
+test "3. exit ends the shell, and the lines after it don't run":
+    let r = session("exit\necho too far\n")
+    expect r["code"] == 0
+    expect r["output"].contains("Goodbye!")
+    expect not r["output"].contains("too far")
+
+test "4. a line that isn't a TruShell expression runs as a command":
+    let r = session("echo a, b\nexit\n")
+    expect r["output"].contains("a, b")
+
+test "the README's session":
+    let folder = files.temp_folder()
+    files.write("{folder}/server.log", "ok\nERROR disk full\nok\nERROR again\n")
+    let lines = "cd {folder}\nlet name = \"Alice\"\nlet age = 30\nlet next_year = $age + 1\necho \"Hello, $name! Next year you'll be $next_year.\"\ncat server.log | grep \"ERROR\" > errors.txt\nlet sum = \{ let a = 5; let b = 10; $a + $b \}\n$sum\nexit\n"
+    let r = session(lines)
+    expect r["output"].contains("Hello, Alice! Next year you'll be 31.")
+    expect r["output"].contains("15")
+    expect files.read("{folder}/errors.txt") == "ERROR disk full\nERROR again\n"
+    files.delete_folder(folder)
+
+test "units, status and mistakes":
+    let r = session("1mb + 512kb\nfalse_cmd_x\nls /surely/not/here\necho $?\n1 / 0\nexit\n")
+    expect r["output"].contains("1536kb")
+    expect r["errors"].contains("trushell: command not found: false_cmd_x")
+    expect r["output"].contains("2")
+    expect r["errors"].contains("trushell: division by zero")
+
+test "the end of input ends the shell":
+    let r = session("echo still here\n")
+    expect r["code"] == 0
+    expect r["output"].contains("still here")
+
+test "plugins run, with only the capabilities they ask for":
+    let folder = SHELL.slice(0, SHELL.length - "trushell.rv".length)
+    let r = session("plugin run {folder}plugins/greet.wat Grace\nplugin run {folder}plugins/sneaky.wat x\nexit\n")
+    expect r["output"].contains("plugin: Hello, Grace!")
+    expect r["errors"].contains("trushell: Failed to load plugin: Failed to instantiate plugin: unknown import: `env::host_get_env` has not been defined")
+
+test "jobs in the background":
+    let r = session("sleep 0.2 &\njobs\nsleep 0.5\nfg 7\nexit\n")
+    expect r["output"].contains("[1] sleep 0.2")
+    expect r["output"].contains("[1]   Running                 sleep 0.2")
+    expect r["output"].contains("[1]+  Done                    sleep 0.2")
+    expect r["errors"].contains("trushell: fg: 7: no such job")

@@ -1,0 +1,170 @@
+# TruShell, written in Rove: a shell with a small typed language, units
+# like 1mb and 500ms, pipes and redirects.
+#
+#   rove run trushell.rv        start it (or build it: rove build trushell.rv)
+#
+# The same shell as the Rust one in ../src, with a side for agents; see
+# README.md for what works and what differs.
+
+use system
+use commands
+use files
+use dotfiles
+use lineedit
+use parser
+use plugins
+use run
+use sh
+use terminal
+use words
+
+fn main():
+    let code = commands.handle(system.args())
+    if code != nothing:
+        system.exit(code)
+    print("Welcome to TruShell Native Engine")
+    import_startup_files()
+    # Ctrl-C at the prompt leaves the shell running; the programs it
+    # starts still get it.
+    system.ignore_interrupts(true)
+    var session = run.new_session()
+    let interactive = system.is_terminal()
+    var going = true
+    var warned = false
+    # Lines typed before, kept in ~/.trushell_history, as TruShell does.
+    var history_file = nothing
+    if system.env("HOME") != nothing:
+        history_file = "{system.env("HOME")}/.trushell_history"
+    var history = lineedit.load_history(history_file)
+    while going:
+        run.report_done(session)
+        var prompt = ""
+        if interactive:
+            prompt = "{terminal.prompt()} "
+        var line = ""
+        var ended = false
+        if interactive:
+            let got = lineedit.read_line(prompt, history)
+            if got == nothing:
+                ended = true
+            else:
+                line = got.trim()
+                lineedit.remember(history, history_file, line)
+        else:
+            line = input(prompt).trim()
+            ended = line == "" and system.input_ended()
+        if line == "exit" or ended:
+            # Like bash: with jobs stopped, say so once before leaving.
+            if run.stopped_count(session) > 0 and not warned and not ended:
+                print("There are stopped jobs.")
+                warned = true
+            else:
+                if ended and interactive:
+                    print("")
+                if line == "exit":
+                    print("Goodbye!")
+                run.end_stopped(session)
+                going = false
+        else if line != "":
+            warned = false
+            run_line(session, line)
+
+fn import_startup_files():
+    let home = system.env("HOME")
+    if home == nothing:
+        return nothing
+    for found in dotfiles.import_all(home):
+        if found.commands.length > 0:
+            print("Imported {found.path} ({found.commands.length} commands)")
+        for warning in found.warnings:
+            print("compat: {warning}") <to: errors>
+
+fn run_line(session, typed):
+    # A line ending in & runs in the background (not &>, a redirect).
+    var line = typed
+    session.background = line.ends_with("&") and not line.ends_with("&&")
+    if session.background:
+        line = line.slice(0, line.length - 1).trim()
+    session.line = line
+    let first = words.split(line)
+    if first.length > 0 and first[0] == "plugin":
+        plugin_command(first)
+        return nothing
+    if sh.needed(line):
+        run_in_bash(session, line)
+        return nothing
+    match parser.parse_line(line):
+        ok(tree) =>
+            match run.evaluate(session, tree):
+                ok(value) =>
+                    if value != nothing:
+                        print(run.show(value))
+                err(why) => complain(why)
+        err(_) =>
+            # Like TruShell: a line that isn't a TruShell expression runs
+            # as an external command (its TS-005 plans to make this explicit).
+            run_words(session, first)
+
+# A line in bash's language. Names made with `let` are there as variables,
+# and the folder and environment it leaves behind are the shell's own.
+fn run_in_bash(session, line):
+    let place = files.temp_folder()
+    var env = {}
+    for name in session.names.keys():
+        env[name] = run.show(session.names[name])
+    run.run_programs(session, [sh.command(line, "{place}/left")], {"env": env})
+    if not session.background:
+        # Not the let names: those stay TruShell's own.
+        sh.take_over("{place}/left", session.names.keys())
+        files.delete_folder(place)
+
+# A plain command, split the way sh splits it.
+fn run_words(session, ws):
+    if ws.length == 0:
+        return nothing
+    if run.BUILTINS.contains(ws[0]) and ws[0] != "exit":
+        match run.builtin(session, ws):
+            ok(_) => nothing
+            err(why) => complain(why)
+        return nothing
+    if run.find_program(ws[0]) == nothing:
+        complain("command not found: {ws[0]}")
+        return nothing
+    run.run_programs(session, [ws], {})
+
+fn complain(why):
+    print("trushell: {why}") <to: errors>
+
+fn plugin_command(ws):
+    if ws.length < 2:
+        complain("Unknown plugin command")
+        return nothing
+    match ws[1]:
+        "manifest" =>
+            if ws.length < 3:
+                complain("Usage: plugin manifest <manifest.json>")
+                return nothing
+            match plugins.load_manifest(ws[2]):
+                ok(m) =>
+                    print("Plugin: {m.name}@{m.version}")
+                    print("API version: {m.api_version}")
+                err(why) => complain("Failed to load plugin manifest: {why}")
+        "run" =>
+            if ws.length < 3:
+                complain("Usage: plugin run <module.wasm|module.wat> [input]")
+                return nothing
+            var input = ""
+            if ws.length > 3:
+                input = ws[3]
+            match plugins.load(ws[2]):
+                err(why) => complain("Failed to load plugin: {why}")
+                ok(loaded) =>
+                    var plugin = loaded
+                    match plugins.run_loaded(plugin, input):
+                        ok(logs) =>
+                            for line in logs:
+                                print("plugin: {line}")
+                        err(why) => complain("Plugin execution failed: {why}")
+        _ => complain("Unknown plugin command")
+
+main()

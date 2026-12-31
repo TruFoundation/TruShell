@@ -1,0 +1,82 @@
+# `trushell watch`: see what an AI agent is running, live, in a terminal
+# of your own.
+
+use cli
+use files
+use time
+use clean
+use runs
+use saves
+
+type Shown:
+    lines: number = 0       # how many lines of it are on the screen
+    over: bool = false
+
+# Follow every run from now on, and the one that's going. `once` stops when
+# nothing is running, for tests.
+fn follow(home, once):
+    var shown = {}
+    let start = time.seconds()
+    var last = nothing
+    if not once:
+        print(cli.paint("Watching what runs in {home}. Ctrl-C stops watching, not the runs.", "dim"))
+    var going = true
+    while going:
+        var busy = false
+        for id in take(runs.ids(home), 30) <from: end>:
+            if not shown.contains(id) or not shown[id].over:
+                match runs.load(home, id):
+                    ok(run) =>
+                        if shown.contains(id) or once or run.code == nothing or run.started >= start:
+                            if not shown.contains(id):
+                                shown[id] = Shown()
+                                print("")
+                                print("{cli.paint("run {id}", "dim")} {cli.paint(short_folder(run.folder), "cyan")} {cli.paint("❯", "bold")} {run.line}")
+                                last = id
+                            last = show_more(home, run, shown[id], last)
+                            if not shown[id].over:
+                                busy = true
+                        else:
+                            shown[id] = Shown(over: true)
+                    err(_) => nothing
+        if once and not busy:
+            going = false
+        else:
+            time.sleep(0.2)
+
+fn short_folder(folder):
+    let parts = folder.split("/")
+    return parts[parts.length - 1]
+
+# Print what's new in one run. Gives back the run printed last, so that
+# lines of two runs going together say whose they are.
+fn show_more(home, run, state: Shown, last):
+    let over = run["code"] != nothing or files.exists("{runs.dir_of(home, run["id"])}/code")
+    let path = "{runs.dir_of(home, run["id"])}/out"
+    var printed = last
+    if files.exists(path):
+        let safe = clean.hide_secrets(clean.plain(files.read(path)))[0]
+        let lines = clean.numbered(safe)
+        var ready = lines.length
+        if not over and not safe.ends_with("\n") and ready > 0:
+            ready -= 1
+        if ready > state.lines:
+            if last != run["id"]:
+                print(cli.paint("run {run["id"]}", "dim"))
+            for i in state.lines...ready - 1:
+                print("  {lines[i].text}")
+            state.lines = ready
+            printed = run["id"]
+    if over:
+        # The agent's own shell writes the ending down; give it a moment.
+        match runs.load(home, run["id"]):
+            ok(now) =>
+                if now.code != nothing:
+                    state.over = true
+                    let how = if now.code == 0: cli.paint("ok", "green") else: cli.paint("failed with code {now.code}", "bold red")
+                    print("  {how} {cli.paint("run {now.id}", "dim")}")
+                    let list = runs.changed(home, now)
+                    if list.length > 0:
+                        print("  {cli.paint("files {saves.said(list)}", "yellow")}")
+            err(_) => state.over = true
+    return printed
