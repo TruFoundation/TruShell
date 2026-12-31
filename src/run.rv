@@ -6,6 +6,7 @@
 use files
 use math
 use system
+use lexer
 use parser
 
 # A number with a unit, like 1mb or 500ms. Plain numbers stay numbers.
@@ -25,6 +26,8 @@ let UNITS = {
 type Session:
     names: dict = {}
     last_code: number = 0
+    before: number = 0     # what $? is: how the line before ended
+    ended: any = nothing   # the code, once a line bash ran said `exit`
     line: text = ""             # the line being run, as typed
     background: bool = false    # it ended in &
     jobs: dict = {}             # job number to its line, until it's done
@@ -124,7 +127,7 @@ fn lookup(s, name):
     if from_env != nothing:
         return ok(from_env)
     if bare == "?":
-        return ok(s.last_code)
+        return ok(s.before)
     return err("${bare} isn't set")
 
 # Text with each $name in it replaced by its value.
@@ -147,7 +150,7 @@ fn expand(s, words):
         else:
             out += c
             i += 1
-    return ok(out)
+    return ok(out.replace(lexer.KEPT_DOLLAR, "$"))
 
 # A word for a program: ~ at the start is the home folder.
 fn word_for_program(s, value):
@@ -420,6 +423,7 @@ test "variables and blocks":
     expect s.names["next_year"] == 31
     expect evaluate(s, parser.parse_line("\"Hello, $name! Next year you'll be $next_year.\"")?)? == "Hello, Alice! Next year you'll be 31."
     expect evaluate(s, parser.parse_line("'$name stays'")?)? == "$name stays"
+    expect evaluate(s, parser.parse_line("\"$name has \\$name\"")?)? == "Alice has $name"
     evaluate(s, parser.parse_line("let sum = \{ let a = 5; let b = 10; $a + $b \}")?)?
     expect s.names["sum"] == 15
     expect evaluate(s, parser.parse_line("$nope")?) == err("$nope isn't set")

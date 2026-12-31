@@ -20,6 +20,7 @@ expert. Being careful helps more than being clever.
     git clone https://github.com/TruFoundation/TruShell.git
     cd TruShell
     sh packaging/install_rove.sh
+    export PATH="${ROVE_HOME:-$HOME/.rove}/bin:$PATH"
     rove build src/trushell.rv
     rove test
 

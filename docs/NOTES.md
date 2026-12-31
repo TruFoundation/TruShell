@@ -7,7 +7,9 @@ of each list.
 ## Rove version
 
 Written for **Rove 0.6.0**. Rove changes often: to move to a newer
-one, change the number in `packaging/install_rove.sh` and run `rove test`.
+one, change the number in `packaging/install_rove.sh`, run that script, see
+that `rove --version` says the new number, and then run `rove check` and
+`rove test`.
 
 ## Where it differs from the Rust version
 
@@ -33,9 +35,10 @@ one before Rove came in.
 - **Empty quoted words** (`''`) stay as words, as in sh.
 - **The fallback stays.** A line that doesn't parse runs as an external
   command, as before. We plan to remove that (TS-005).
-- **Words stay whole.** `my-file`, `2026-12-31` and `'x'y` are several
-  tokens to the parser, so it hands such a line to the splitter that works
-  like sh, or to bash when there's a `$name` or a pipe in it.
+- **Words stay whole.** `my-file` and `2026-12-31` are several tokens, and
+  the parser joins the ones that touch. With quotes or a `$name` inside a
+  word (`'x'y`, `$HOME/x`) it leaves the line to the splitter that works
+  like sh, or to bash. In a block those still have to be quoted whole.
 - **Its own line editor** (`lineedit.rv`) instead of reedline: arrows,
   Emacs keys, history in `~/.trushell_history` (1000 lines, owner-only,
   as before), and Ctrl-R search. A line longer than the screen is

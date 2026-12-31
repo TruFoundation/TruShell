@@ -38,8 +38,8 @@ fn watch(home, run, seconds, until):
     let now = time.now()
     return Watch(run: run, began: now, deadline: now + seconds, until: until, grew: now, checked: now)
 
-# Look once. Gives back why the wait is over: "done", "found", "typing" or
-# "time"; or nothing, to look again soon.
+# Look once. Gives back why the wait is over: "done", "found", "typing",
+# "maybe typing" or "time"; or nothing, to look again soon.
 fn step(home, w: Watch):
     let now = time.now()
     let check = now - w.checked > 1
@@ -55,8 +55,10 @@ fn step(home, w: Watch):
         if w.until != "" and raw_output(home, w.run["id"])[0].contains(w.until):
             return "found"
     else if w.run["can_type"] and now - w.grew > 0.7 and check:
-        if runs.wants_typing(home, w.run, raw_output(home, w.run["id"])[0]):
-            return "typing"
+        match runs.wants_typing(home, w.run, raw_output(home, w.run["id"])[0]):
+            "yes" => return "typing"
+            "maybe" => return "maybe typing"
+            _ => nothing
     if now >= w.deadline:
         return "time"
     return nothing
@@ -121,6 +123,7 @@ fn headline(home, run, why):
         let going = how_long(time.seconds() - run["started"])
         match why:
             "typing" => return "[run {id}: waiting for someone to type, after {going}. Answer with type]"
+            "maybe typing" => return "[run {id}: running, probably waiting for someone to type, after {going}. Answer with type]"
             "found" => return "[run {id}: running, and the text you waited for is there, after {going}]"
             _ => return "[run {id}: STILL RUNNING after {going}. wait for it, read it or stop it]"
     let took = how_long(run["seconds"])

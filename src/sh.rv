@@ -48,9 +48,24 @@ fn needed(line):
 
 # The command that runs a line in bash and then writes down, in the file
 # `left`, the folder and environment it left behind.
-fn command(line, left):
-    let script = "eval \"$1\"; __ts=$?; \{ pwd; env -0; \} > \"$2\"; exit $__ts"
-    return ["bash", "-c", script, "trushell", line, left]
+# When the line itself says `exit`, it writes the code in `left`.exit instead.
+# `before` is what $? is when the line starts.
+fn command(line, left, before = 0):
+    let script = join([
+        "__ts_left=$2 __ts_over=",
+        "trap '__ts=$?; [ -n \"$__ts_over\" ] || echo \"$__ts\" > \"$__ts_left.exit\"' EXIT",
+        "(exit \"$3\"); eval \"$1\"",
+        "__ts=$? __ts_over=yes",
+        "\{ pwd; env -0; \} > \"$__ts_left\"",
+        "exit $__ts",
+    ]) <with: "\n">
+    return ["bash", "-c", script, "trushell", line, left, "{before}"]
+
+# The code a line gave to `exit`, or nothing if it didn't say exit.
+fn exited(left):
+    if not files.exists("{left}.exit"):
+        return nothing
+    return number(files.read("{left}.exit").trim())
 
 # Take over the folder and environment that a line left behind.
 fn take_over(left, but_not = []):
@@ -76,6 +91,16 @@ test "which lines are for bash":
         expect needed(line)
     for line in ["ls -la", "echo \"a && b\"", "echo 'x*'", "let a = 5 * 3", "$a * 2", "5 * 3", "echo $?", "cat a | grep b > c", "filter \{ $it.size > 1mb \}", "\{ let a = 1; $a \}"]:
         expect not needed(line)
+
+test "exit in a line is noticed, but not in a part in brackets":
+    fn after(line):
+        let left = "{files.temp_folder()}/left"
+        system.run(command(line, left, 5), {})
+        return exited(left)
+    expect after("false || exit 3") == 3
+    expect after("exit # done") == 5
+    expect after("(exit 3); false") == nothing
+    expect after("if then") == nothing
 
 test "what a line leaves behind is kept":
     let start = system.folder()

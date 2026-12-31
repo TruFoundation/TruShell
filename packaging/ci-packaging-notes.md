@@ -7,13 +7,16 @@
 - `version.sh`: reads TruShell's version from `src/commands.rv`.
 - `acceptance_test.sh`: checks the `trushell` on PATH.
 
-To build both packages:
+To build both packages (the `.rpm` needs fpm and rpmbuild: on Ubuntu,
+`sudo apt-get install ruby ruby-dev build-essential rpm`, then
+`sudo gem install fpm`):
 
 ```sh
 sh packaging/install_rove.sh
+export PATH="${ROVE_HOME:-$HOME/.rove}/bin:$PATH"
 rove build src/trushell.rv
-packaging/build_deb.sh src/trushell
-packaging/build_rpm.sh src/trushell
+bash packaging/build_deb.sh src/trushell
+bash packaging/build_rpm.sh src/trushell
 ```
 
 They land in `dist/`. The `.deb` installs `/usr/bin/trushell`, the `.rpm`
@@ -27,7 +30,7 @@ that `trushell -c 'echo packaging-smoke'` prints `packaging-smoke`. It looks
 at the output, not just the exit status. To run it on a fresh build:
 
 ```sh
-PATH="$PWD/src:$PATH" packaging/acceptance_test.sh
+PATH="$PWD/src:$PATH" bash packaging/acceptance_test.sh
 ```
 
 `ci.yml` runs it on every pull request, and `ci-packaging.yml` on the

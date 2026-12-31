@@ -5,7 +5,10 @@
 set -eu
 version="0.6.0"
 ROVE_INSTALL_FROM="https://github.com/rove-language/rove/releases/download/v$version"
-export ROVE_INSTALL_FROM
+# When a download fails, Rove's installer builds the newest code instead.
+# That wouldn't be this version, so there is nothing for it to build from.
+ROVE_SOURCE=/nowhere
+export ROVE_INSTALL_FROM ROVE_SOURCE
 script=$(mktemp)
 curl -fsSL "https://raw.githubusercontent.com/rove-language/rove/v$version/install.sh" -o "$script"
 sh "$script"

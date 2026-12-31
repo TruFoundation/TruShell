@@ -218,11 +218,13 @@ list.
 ## Try it
 
 You need [Rove](https://github.com/rove-language/rove#install) 0.6.0, a C
-compiler, bash and git. `sh packaging/install_rove.sh` installs exactly the
-Rove we build with.
+compiler, bash and git. The script below installs exactly the Rove we build
+with; skip its two lines if you have it.
 
     git clone https://github.com/TruFoundation/TruShell.git
     cd TruShell
+    sh packaging/install_rove.sh
+    export PATH="${ROVE_HOME:-$HOME/.rove}/bin:$PATH"
     rove build src/trushell.rv
     ./src/trushell
 

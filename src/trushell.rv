@@ -74,7 +74,11 @@ fn main():
                 going = false
         else if line != "":
             warned = false
+            session.before = session.last_code
             run_line(session, line)
+            if session.ended != nothing:
+                run.end_stopped(session)
+                system.exit(session.ended)
 
 # What `exit` or `exit 3` says the shell should end with; nothing if the
 # line isn't one.
@@ -98,9 +102,12 @@ fn run_text(words):
         if leave != nothing:
             return leave
         if line != "":
+            session.before = session.last_code
             session.last_code = 0
             complained = false
             run_line(session, line)
+            if session.ended != nothing:
+                return session.ended
             if complained and session.last_code == 0:
                 session.last_code = 1
     return session.last_code
@@ -139,8 +146,8 @@ fn run_line(session, typed):
         err(_) =>
             # A line that isn't a TruShell expression is a plain command
             # (TS-005 plans to make this explicit). With a name to fill in,
-            # a pipe, a redirect or a comment in it, bash reads it.
-            if line.find_all("[$`|<>()*#\{]").length > 0:
+            # a ~, a pipe, a redirect or a comment in it, bash reads it.
+            if line.find_all("[$`|<>()*#\{~]").length > 0:
                 run_in_bash(session, line)
             else:
                 run_words(session, first)
@@ -152,8 +159,9 @@ fn run_in_bash(session, line):
     var env = {}
     for name in session.names.keys():
         env[name] = run.show(session.names[name])
-    run.run_programs(session, [sh.command(line, "{place}/left")], {"env": env})
+    run.run_programs(session, [sh.command(line, "{place}/left", session.before)], {"env": env})
     if not session.background:
+        session.ended = sh.exited("{place}/left")
         # Not the let names: those stay TruShell's own.
         sh.take_over("{place}/left", session.names.keys())
         files.delete_folder(place)

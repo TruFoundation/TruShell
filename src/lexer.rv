@@ -15,6 +15,10 @@ type Token:
 
 let OPERATOR_STARTS = "|<>&()\{\},;=+-*/"
 
+# Stands for a $ that was written \$ in double quotes, until run.expand has
+# filled in the names: "\$x" is the text $x.
+let KEPT_DOLLAR = "\u{1}"
+
 # What ends a path: the operators that can follow one.
 let PATH_ENDS = "|<>&;()\{\},"
 
@@ -123,7 +127,7 @@ fn tokenize(line):
                     # As in sh: in double quotes a backslash keeps only
                     # \ " $ and ` as they are, so "\n" stays \n for printf.
                     if i < n and "\\\"$`".contains(chars[i]):
-                        value += chars[i]
+                        value += if chars[i] == "$": KEPT_DOLLAR else: chars[i]
                         i += 1
                     else:
                         value += "\\"
@@ -213,5 +217,5 @@ test "words, paths and comparisons":
     expect tokenize("cd /tmp")? == [Token("identifier", "cd"), Token("word", "/tmp")]
     expect tokenize("./run.sh ../x notes.txt src/main.rs")? == [Token("word", "./run.sh"), Token("word", "../x"), Token("word", "notes.txt"), Token("word", "src/main.rs")]
     expect kinds(tokenize("$it.size > 4/2")?) == ["identifier", ".", "identifier", ">", "number", "/", "number"]
-    expect tokenize("printf \"a\\nb \\$x\"")?[1].text == "a\\nb $x"
+    expect tokenize("printf \"a\\nb \\$x\"")?[1].text == "a\\nb {KEPT_DOLLAR}x"
     expect kinds(tokenize("$a >= 3 != 4")?) == ["identifier", ">=", "number", "!=", "number"]
