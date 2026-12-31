@@ -7,7 +7,7 @@ if [ "$#" -lt 1 ]; then
 fi
 
 BINARY_PATH="$1"
-OUT_DIR="${2:-target/rpm}"
+OUT_DIR="${2:-dist}"
 
 mkdir -p "$OUT_DIR"
 
@@ -16,23 +16,14 @@ if [ ! -f "$BINARY_PATH" ]; then
   exit 2
 fi
 
-# Try to extract version from Cargo.toml
-VERSION="0.0.0"
-if [ -f Cargo.toml ]; then
-  VERSION_LINE=$(grep -E '^version\s*=\s*"' Cargo.toml | head -n1 || true)
-  if [ -n "$VERSION_LINE" ]; then
-    VERSION=$(echo "$VERSION_LINE" | cut -d'"' -f2)
-  fi
-fi
-
-BASENAME=$(basename "$BINARY_PATH")
+VERSION="$(sh "$(dirname "$0")/version.sh")"
 
 # Ensure binary is executable
 chmod +x "$BINARY_PATH" || true
 
 # "src=dest" so the binary lands at /usr/local/bin/trushell. Passing the
 # bare path with --prefix would install it at
-# /usr/local/bin/target/release/trushell, which is not on anyone's PATH.
-fpm -s dir -t rpm -n trushell -v "$VERSION" --prefix /usr/local/bin   "$BINARY_PATH=trushell" -p "$OUT_DIR/trushell_${VERSION}_x86_64.rpm"
+# /usr/local/bin/src/trushell, which is not on anyone's PATH.
+fpm -s dir -t rpm -n trushell -v "$VERSION" --depends bash --depends procps-ng --prefix /usr/local/bin "$BINARY_PATH=trushell" -p "$OUT_DIR/trushell_${VERSION}_x86_64.rpm"
 
 echo "RPM created in $OUT_DIR"

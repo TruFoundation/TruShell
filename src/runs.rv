@@ -123,11 +123,21 @@ let STOP = join([
     "exit 0",
 ]) <with: "\n">
 
-# On Linux: is any program of this run in the middle of reading its input?
+# On Linux: is any program of this run in the middle of reading its input
+# ($2)? Many systems (Ubuntu too) hide the call a program is in from all but
+# its parent. There, it's one that sleeps on a pipe, has that input, and has
+# started nothing that it could be waiting for instead.
+# That says 3, for maybe: it could be reading another pipe.
 let READING = join([
-    "for p in $(pgrep -s \"$1\")",
-    "do read -r a b rest 2>/dev/null < /proc/$p/syscall",
-    "case \"$a $b\" in \"0 0x0\"|\"63 0x0\") exit 0;; esac; done",
+    "maybe=",
+    "for p in $(pgrep -s \"$1\"); do",
+    "    a= b=; \{ read -r a b rest < \"/proc/$p/syscall\"; \} 2>/dev/null",
+    "    case \"$a $b\" in \"0 0x0\"|\"63 0x0\") exit 0;; \" \") ;; *) continue;; esac",
+    "    w=$(cat \"/proc/$p/wchan\" 2>/dev/null)",
+    "    case $w in *pipe_read*) ;; *) continue;; esac",
+    "    if [ \"/proc/$p/fd/0\" -ef \"$2\" ] && ! pgrep -P \"$p\" >/dev/null; then maybe=yes; fi",
+    "done",
+    "if [ -n \"$maybe\" ]; then exit 3; fi",
     "exit 1",
 ]) <with: "\n">
 
@@ -332,14 +342,21 @@ fn hidden_failure(home, run: Run):
         return nothing
     return codes
 
-# Is the run waiting for someone to type? On Linux the system says so;
-# anywhere, a question left open on the last line is a good sign.
-fn wants_typing(run: Run, output):
+# Is the run waiting for someone to type: "yes", "maybe" or "no"? On Linux
+# the system can say so; anywhere, a question left open on the last line is
+# a good sign.
+fn wants_typing(home, run: Run, output):
     if not run.can_type:
-        return false
+        return "no"
+    if files.exists("/proc/self/wchan"):
+        let code = bash(READING, ["{run.pid}", "{dir_of(home, run.id)}/in"])["code"]
+        if code == 0:
+            return "yes"
+        if code == 3:
+            return "maybe"
     if output != "" and not output.ends_with("\n"):
-        return true
-    return files.exists("/proc/self/syscall") and bash(READING, ["{run.pid}"])["code"] == 0
+        return "maybe"
+    return "no"
 
 # The agent stopped waiting: from now on this run doesn't move its session.
 fn let_go(home, run: Run):

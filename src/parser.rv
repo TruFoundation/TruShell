@@ -1,7 +1,7 @@
 # Turning tokens into a tree: let lines, pipelines, commands, redirects,
 # blocks and arithmetic.
 #
-# This follows TruShell's parser (src/parser.rs) rule for rule, so the
+# This follows the parser TruShell had in Rust rule for rule, so the
 # same line gives the same tree. Each kind of node is its own type.
 
 use lexer
@@ -232,8 +232,8 @@ fn block(r):
     expect_kind(r, "\{")?
     var body = []
     while peek(r) != "\}":
-        # TruShell's README writes { let a = 5; let b = 10; $a + $b }, so
-        # a block holds statements, not only expressions as in its parser.
+        # The README writes { let a = 5; let b = 10; $a + $b }, so
+        # a block holds statements, not only expressions as the Rust parser had it.
         body.add(statement(r)?)
         if peek(r) == ";":
             advance(r)
@@ -252,24 +252,59 @@ fn number_literal(raw):
         return err("Failed to parse numeric literal")
     return ok(NumberLiteral(number(value), raw.slice(value.length, raw.length)))
 
-fn command_from_name(r, name):
+# In a command, tokens with no space between them are one word, like my-file
+# or a:b. `rest_of_word` joins those. With quotes or a $name inside the word,
+# this parser leaves the line alone, and the caller splits it as sh does.
+let PLAIN = ["word", "identifier", "flag", "number", "boolean", "let", "-", "+", ".", "/", "="]
+let ONE_WORD = "This word is for sh to split"
+
+fn rest_of_word(r, start):
+    var word = start.text
+    if word == "":
+        word = start.kind
+    var plain = PLAIN.contains(start.kind) and not word.contains("$")
+    var t = peek_token(r)
+    # In --count=2>out the 2 ends the word; only a 2 on its own, as in
+    # `make 2>out`, says which output to send.
+    while t != nothing and t.touches and (t.kind == "fd" or not COMMAND_ENDS.contains(t.kind)):
+        let more = if t.text == "": t.kind else: t.text
+        if not plain or not PLAIN.contains(t.kind) or more.contains("$"):
+            return err(ONE_WORD)
+        word += more
+        advance(r)
+        t = peek_token(r)
+    return ok(word)
+
+fn command_from_name(r, first):
+    let name = rest_of_word(r, lexer.Token("word", first))?
     var args = []
     var going = true
     while going:
         let t = peek_token(r)
         if t == nothing:
             going = false
-        else if ["word", "identifier", "flag", "string"].contains(t.kind):
+        else if t.kind == "string":
             advance(r)
+            rest_of_word(r, t)?
             args.add(StringLiteral(t.text, t.quote == "'"))
-        else if t.kind == "number":
+        else if ["word", "identifier", "flag", "number", "boolean", "-", "+", ".", "/", "="].contains(t.kind):
             advance(r)
-            args.add(number_literal(t.text)?)
-        else if t.kind == "boolean":
-            advance(r)
-            args.add(BoolLiteral(t.text == "true"))
+            let word = rest_of_word(r, t)?
+            if word == t.text and t.kind == "boolean":
+                args.add(BoolLiteral(word == "true"))
+            else if word.matches("0|[1-9][0-9]*") and word.length <= 18:
+                args.add(number_literal(word)?)
+            else:
+                # 007, 3D and 2nd stay as typed: to a program they're words,
+                # not amounts.
+                args.add(StringLiteral(word))
         else:
             going = false
+    # What follows a command's words can only end it. In `echo a - b` the
+    # minus is a word too.
+    let after = peek(r)
+    if after != "" and not COMMAND_ENDS.contains(after):
+        return err(ONE_WORD)
     var node = Command(name, args)
     while REDIRECT_STARTS.contains(peek(r)):
         node = redirect(r, node)?
@@ -301,7 +336,7 @@ fn redirect_target(r):
     var going = true
     while going:
         let t = peek_token(r)
-        if t == nothing:
+        if t == nothing or (any and not t.touches):
             going = false
         else if ["identifier", "word", "number"].contains(t.kind):
             path += t.text
@@ -349,6 +384,17 @@ test "arithmetic and blocks":
     expect sum.value.body.length == 3
     expect sum.value.body[0] == Let("a", NumberLiteral(5))
     expect parse_line("2 * 3 + 1")? == BinaryOp(BinaryOp(NumberLiteral(2), "*", NumberLiteral(3)), "+", NumberLiteral(1))
+
+test "words stay whole":
+    fn args(line) = map(parse_line(line)?.args, fn(a) = a.value)
+    expect args("cat my-file src/a-b.txt") == ["my-file", "src/a-b.txt"]
+    expect args("echo 2026-12-31 a:b k=v --x=y -") == ["2026-12-31", "a:b", "k=v", "--x=y", "-"]
+    expect parse_line("apt-get update")? == Command("apt-get", [StringLiteral("update")])
+    expect args("mkdir my-file 2nd 3D 1MB 007") == ["my-file", "2nd", "3D", "1MB", "007"]
+    for line in ["echo 'x'y", "echo x'y'", "echo $HOME/x", "echo a*b", "echo --count=2>out"]:
+        expect parse_line(line) == err(ONE_WORD)
+    expect parse_line("echo hi > out there") == err("Unexpected input after end of statement")
+    expect parse_line("echo hi > my-file.txt")? == Redirect(Command("echo", [StringLiteral("hi")]), 1, "truncate", "my-file.txt", false)
 
 test "mistakes":
     expect parse_line("let = 5") == err("Expected identifier, found \"=\"")

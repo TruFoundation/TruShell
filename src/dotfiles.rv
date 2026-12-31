@@ -1,7 +1,7 @@
 # Reading the startup files of other shells (.bashrc and friends), and
 # warning about the lines that use their own syntax.
 #
-# The same as TruShell's src/dotfiles.rs.
+# The same rules TruShell had when it was written in Rust.
 
 use files
 

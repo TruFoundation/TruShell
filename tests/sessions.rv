@@ -1,0 +1,120 @@
+# Whole sessions: type lines into the shell, check what it prints.
+# Covers TruShell's own POSIX acceptance criteria (POSIX_COMPATIBILITY_SPEC.md)
+# and the session in its README.
+
+use files
+use system
+
+# The shell's folder, found from here or from tests/.
+fn shell_file():
+    for path in ["src/trushell.rv", "../src/trushell.rv"]:
+        if files.exists(path):
+            return files.full_path(path)
+    stop("run the tests from the top of the repository: rove test")
+
+let SHELL = shell_file()
+let HOME = files.temp_folder()
+
+# Run a session with HOME set to an empty folder, so no startup files.
+fn session(lines):
+    return system.run(["rove", "run", SHELL], {"input": lines, "env": {"HOME": HOME}, "seconds": 60})
+
+test "1. cd without arguments goes home":
+    let r = session("cd\npwd\nexit\n")
+    expect r["code"] == 0
+    expect r["output"].contains(files.full_path(HOME))
+
+test "2. quoted arguments stay whole":
+    let r = session("printf '%s|%s\\n' 'a b' c\nexit\n")
+    expect r["output"].contains("a b|c")
+
+test "3. exit ends the shell, and the lines after it don't run":
+    let r = session("exit\necho too far\n")
+    expect r["code"] == 0
+    expect r["output"].contains("Goodbye!")
+    expect not r["output"].contains("too far")
+
+test "4. a line that isn't a TruShell expression runs as a command":
+    let r = session("echo a, b\nexit\n")
+    expect r["output"].contains("a, b")
+
+test "the README's session":
+    let folder = files.temp_folder()
+    files.write("{folder}/server.log", "ok\nERROR disk full\nok\nERROR again\n")
+    let lines = "cd {folder}\nlet name = \"Alice\"\nlet age = 30\nlet next_year = $age + 1\necho \"Hello, $name! Next year you'll be $next_year.\"\ncat server.log | grep \"ERROR\" > errors.txt\nlet sum = \{ let a = 5; let b = 10; $a + $b \}\n$sum\nexit\n"
+    let r = session(lines)
+    expect r["output"].contains("Hello, Alice! Next year you'll be 31.")
+    expect r["output"].contains("15")
+    expect files.read("{folder}/errors.txt") == "ERROR disk full\nERROR again\n"
+    files.delete_folder(folder)
+
+test "a line stopped with Ctrl-C doesn't end the shell":
+    let r = session("true && kill -INT $$\necho code $?\nexit\n")
+    expect r["output"].contains("code 130")
+    expect r["output"].contains("Goodbye!")
+
+test "units, status and mistakes":
+    let r = session("1mb + 512kb\nfalse_cmd_x\nsh -c 'exit 42'\necho $?\n1 / 0\nexit\n")
+    expect r["output"].contains("1536kb")
+    expect r["errors"].contains("trushell: command not found: false_cmd_x")
+    expect r["output"].contains("42")
+    expect r["errors"].contains("trushell: division by zero")
+
+# One line with trushell -c, which reads no startup files and shows no prompt.
+fn one_line(line):
+    return system.run(["rove", "run", SHELL, "-c", line], {"env": {"HOME": HOME}, "seconds": 60})
+
+# (Not `ls` for a failure: it ends with 2 on Linux and 1 on macOS.)
+test "-c runs a line, prints only what it prints, and ends with its code":
+    expect one_line("echo a b")["output"] == "a b\n"
+    expect one_line("1mb + 512kb")["output"] == "1536kb\n"
+    expect one_line("sh -c 'exit 2'")["code"] == 2
+    expect one_line("surely_no_such_program")["code"] == 127
+    expect one_line("1 / 0")["code"] == 1
+    expect one_line("exit 3")["code"] == 3
+    expect one_line("cd /\npwd")["output"] == "/\n"
+    expect one_line("false || exit 4")["code"] == 4
+    expect one_line("sh -c 'exit 2'\nexit $?\necho went on")["code"] == 2
+    expect one_line("let a = 7\nexit $a")["code"] == 7
+    let guarded = one_line("cd /missing || exit 5\necho went on")
+    expect guarded["code"] == 5
+    expect guarded["output"] == ""
+    expect one_line("sh -c 'exit 2'\necho $?")["output"] == "2\n"
+    expect one_line("sh -c 'exit 2'\nlet a = 1")["code"] == 0
+
+# Every line here has to come out the way sh prints it.
+test "words stay whole":
+    expect one_line("echo my-file 2026-12-31 a:b user@host 5mb-x")["output"] == "my-file 2026-12-31 a:b user@host 5mb-x\n"
+    expect one_line("echo 'x'y a'b c'd --a/b a - b")["output"] == "xy ab cd --a/b a - b\n"
+    expect one_line("ls no-such-file")["errors"].contains("no-such-file")
+    expect one_line("let a = 5\necho $a-x")["output"] == "5-x\n"
+    expect one_line("printf \"%s\\n\" a-b")["output"] == "a-b\n"
+    expect one_line("echo 007 # a comment")["output"] == "007\n"
+    expect one_line("# only a comment")["code"] == 0
+    expect one_line("let n = \{ echo a-b.txt; 42 \}\necho $n")["output"] == "a-b.txt\n42\n"
+    expect one_line("echo ~/x 'a'b")["output"] == "{HOME}/x ab\n"
+    expect one_line("printf '%s|' ./my\\ file ./\"a b\"c.d'e f' x.y'z'")["output"] == "./my file|./a bc.de f|x.yz|"
+    expect one_line("echo my-file 2nd 3D 1MB")["output"] == "my-file 2nd 3D 1MB\n"
+    expect one_line("cd {HOME}\necho --count=2>out\ncat out")["output"] == "--count=2\n"
+    expect one_line("cd {HOME}\necho hi > ./\"a b\"\ncat 'a b'")["output"] == "hi\n"
+    expect one_line("\{ sh -c 'exit 7'; $? \}")["output"] == "7\n"
+    expect one_line("(true) == true")["output"] == "true\n"
+    expect one_line("echo my-file | tr a-z A-Z")["output"] == "MY-FILE\n"
+
+test "the end of input ends the shell":
+    let r = session("echo still here\n")
+    expect r["code"] == 0
+    expect r["output"].contains("still here")
+
+test "plugins run, with only the capabilities they ask for":
+    let folder = SHELL.slice(0, SHELL.length - "src/trushell.rv".length)
+    let r = session("plugin run {folder}examples/plugins/greet.wat Grace\nplugin run {folder}examples/plugins/sneaky.wat x\nexit\n")
+    expect r["output"].contains("plugin: Hello, Grace!")
+    expect r["errors"].contains("trushell: Failed to load plugin: Failed to instantiate plugin: unknown import: `env::host_get_env` has not been defined")
+
+test "jobs in the background":
+    let r = session("sleep 0.2 &\njobs\nsleep 0.5\nfg 7\nexit\n")
+    expect r["output"].contains("[1] sleep 0.2")
+    expect r["output"].contains("[1]   Running                 sleep 0.2")
+    expect r["output"].contains("[1]+  Done                    sleep 0.2")
+    expect r["errors"].contains("trushell: fg: 7: no such job")

@@ -78,7 +78,7 @@ in [`trushell-issues.md`](trushell-issues.md).
 ## How we test it
 
 Acceptance tests for the four criteria live with the rest of the tests
-in `tests/`. Run them with `<exact command goes here>`.
+in `tests/`. Run them with `rove test tests/sessions.rv`.
 
 They only prove what's written above. Passing them does not mean your
 favourite script will run.

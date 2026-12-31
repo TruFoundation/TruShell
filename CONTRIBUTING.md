@@ -19,11 +19,15 @@ expert. Being careful helps more than being clever.
 
     git clone https://github.com/TruFoundation/TruShell.git
     cd TruShell
-    cargo build
-    cargo test
+    sh packaging/install_rove.sh
+    export PATH="${ROVE_HOME:-$HOME/.rove}/bin:$PATH"
+    rove build src/trushell.rv
+    rove test
 
-You need current stable Rust (edition 2021). The minimum supported version
-has not been verified yet; see TS-004.
+TruShell is written in [Rove](https://github.com/rove-language/rove), and
+`install_rove.sh` installs the version we build with (it goes in `~/.rove`).
+You also need a C compiler, bash, git and curl. New to Rove? Its README is a
+short tour.
 
 
 ## Picking something to work on
@@ -56,9 +60,8 @@ has not been verified yet; see TS-004.
   change.
 - Run these before you push, and keep the tree warning-free:
 
-      cargo fmt
-      cargo clippy --all-targets
-      cargo test
+      rove check
+      rove test
 
 - Update the docs in the same PR if you change behaviour a user can see.
   If you fixed something listed in `trushell-issues.md`, remove the entry.
@@ -102,7 +105,7 @@ Open an issue. Please include:
 - the exact input, the output you got, and the output you expected
 - whether it still happens with no config file
 
-Run with `RUST_BACKTRACE=1` if it crashes and paste the backtrace.
+If it crashes, paste the whole message. It names the file and the line.
 
 Security bugs don't go in public issues. See [`SECURITY.md`](SECURITY.md).
 

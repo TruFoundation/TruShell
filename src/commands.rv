@@ -13,6 +13,7 @@ let VERSION = "0.2.0"
 
 let HELP = [
     "trushell                    the interactive shell",
+    "trushell -c 'LINE'          run one line in TruShell's own language, for scripts",
     "trushell do 'LINE'          run a line the way an AI agent wants it",
     "trushell wait RUN           wait more for a run that's still going",
     "trushell type RUN 'WORDS'   answer a run started with --can-type",

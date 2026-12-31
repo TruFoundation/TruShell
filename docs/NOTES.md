@@ -1,54 +1,63 @@
 # Notes
 
-Working notes: how this differs from the Rust version, what comes
-next, and what Rove itself needed. Newest decisions are added at the end
+Working notes: how this differs from the Rust version it replaced, what
+comes next, and what Rove itself needed. Newest decisions are added at the end
 of each list.
 
 ## Rove version
 
-Written for **Rove 0.6.0**. Rove changes often: run `rove test` here before
-moving to a newer one.
+Written for **Rove 0.6.0**. Rove changes often: to move to a newer
+one, change the number in `packaging/install_rove.sh`, run that script, see
+that `rove --version` says the new number, and then run `rove check` and
+`rove test`.
 
-## Where it differs from the Rust version (at commit dac4a0c)
+## Where it differs from the Rust version
 
-- **It runs what it parses.** TruShell's engine prints the parsed tree
+The Rust version was replaced in December 2026. Commit dac4a0c is the last
+one before Rove came in.
+
+- **It runs what it parses.** The Rust engine printed the parsed tree
   for most lines; this one runs variables, arithmetic, blocks, pipelines
-  and redirects, as TruShell's README describes.
+  and redirects, as the README always described.
 - **Blocks hold statements**, so `{ let a = 5; let b = 10; $a + $b }`
-  from TruShell's README works (TruShell's parser only takes expressions
-  in a block).
+  from the README works (the Rust parser only took expressions in a
+  block).
 - **Paths are words.** `cd /tmp`, `./run.sh`, `~/notes` and `notes.txt`
   are one token each, so they parse as command arguments. `/` with spaces
   around it, or between numbers, still divides.
 - **Backslashes in double quotes follow sh**: only `\\`, `\"`, `\$` and
   `` \` `` lose their backslash, so `printf "%s\n"` keeps its `\n`.
-- **`>=` and `<=`** are tokens (TruShell's lexer names them but never
-  makes them).
+- **`>=` and `<=`** are tokens (the Rust lexer named them but never
+  made them).
 - **`$?`** is the last exit code. `$name` falls back to the environment.
 - **Units** are worked out: sizes and times convert, mixing kinds is an
-  error. TruShell parses units but doesn't define what they do.
+  error. The Rust version parsed units but didn't define what they do.
 - **Empty quoted words** (`''`) stay as words, as in sh.
 - **The fallback stays.** A line that doesn't parse runs as an external
-  command, as in TruShell, which plans to remove it (its TS-005).
+  command, as before. We plan to remove that (TS-005).
+- **Words stay whole.** `my-file` and `2026-12-31` are several tokens, and
+  the parser joins the ones that touch. With quotes or a `$name` inside a
+  word (`'x'y`, `$HOME/x`) it leaves the line to the splitter that works
+  like sh, or to bash. In a block those still have to be quoted whole.
 - **Its own line editor** (`lineedit.rv`) instead of reedline: arrows,
   Emacs keys, history in `~/.trushell_history` (1000 lines, owner-only,
-  as upstream), and Ctrl-R search. A line longer than the screen is
+  as before), and Ctrl-R search. A line longer than the screen is
   drawn on one row, so it wraps badly; reedline handles that.
-- **Job control works.** Upstream passes Ctrl-Z on to the program but
-  then waits for it to end, which never happens. Here a stopped program
+- **Job control works.** The Rust version passed Ctrl-Z on to the program
+  but then waited for it to end, which never happened. Here a stopped program
   becomes a job, and `&`, `jobs`, `fg` and `bg` work as in bash. Leaving
   with stopped jobs warns once (with `exit`), then ends them.
-- **Plugins run in an interpreter** (`rove_packages/wat/`), not wasmtime,
+- **Plugins run in an interpreter** (`src/rove_packages/wat/`), not wasmtime,
   and only from `.wat` files. Same capability rule, input at offset 1024,
   32 KB input limit and error messages. A plugin that runs for more than
   10 million steps is stopped.
-- **`run` may return a value or not.** TruShell asks wasmtime for
-  `run: (i32, i32) -> i32`, but its own example plugins return nothing,
-  so upstream refuses its own examples. Here both shapes run.
-- **`env_logger` logs 256 zero bytes**, as it would upstream: it reads
+- **`run` may return a value or not.** The Rust version asked wasmtime
+  for `run: (i32, i32) -> i32`, but its own example plugins return nothing,
+  so it refused them. Here both shapes run.
+- **`env_logger` logs 256 zero bytes**, as it would have in Rust: it reads
   its key from offset 10, where nothing was written, and logs its whole
   256-byte buffer instead of the length `host_get_env` returns.
-  `plugins/show_env.wat` is the working version.
+  `examples/plugins/show_env.wat` is the working version.
 
 ## The agent side (2026-12-31)
 
@@ -72,18 +81,18 @@ moving to a newer one.
   `plan`, no actor in a log, and stdout and stderr come together.
 - **Not done, on purpose:** a hook that quietly sends an agent's own shell
   tool through TruShell. It should be tried with a real agent first.
-- **Not tried yet:** a real agent doing real work with it, and macOS.
+- **Not tried yet:** a real agent doing real work with it.
 
 ## Next steps, in order
 
 0. Agent side: try it with real agents on real tasks, against their own
-   shell tool; count turns and tokens. Then macOS, then an installer.
+   shell tool; count turns and tokens. Then an installer.
 
 1. Binary `.wasm` plugins: a reader for the binary form, feeding the
    same interpreter.
 2. Lines longer than the screen in the line editor.
-3. TruShell's open issues that are about the language (control flow,
-   functions, globbing), following its own decisions as they land.
+3. The open issues about the language (control flow, functions,
+   globbing): see `trushell-issues.md`.
 
 ## What Rove needed
 

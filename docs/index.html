@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<title>TruShell: a shell written in Rust (alpha)</title>
-<meta name="description" content="TruShell is an alpha-stage shell written in Rust. Here is what works, what doesn't, and how to help.">
-<meta property="og:title" content="TruShell: a shell written in Rust (alpha)">
-<meta property="og:description" content="An alpha shell in Rust. Honest status, known problems, and how to help.">
+<title>TruShell: a shell, and a terminal for AI agents (alpha)</title>
+<meta name="description" content="TruShell is an alpha-stage shell, and a terminal for AI agents, written in Rove. Here is what works, what doesn't, and how to help.">
+<meta property="og:title" content="TruShell: a shell, and a terminal for AI agents (alpha)">
+<meta property="og:description" content="An alpha shell in Rove. Honest status, known problems, and how to help.">
 <meta property="og:type" content="website">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='10' fill='%231D2330'/%3E%3Ctext x='8' y='42' font-family='monospace' font-size='34' font-weight='700' fill='%23E6F0DF'%3E%3E_%3C/text%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -217,14 +217,14 @@
   <header>
     <dl class="headers">
       <dt>From</dt>      <dd>TruFoundation</dd>
-      <dt>Subject</dt>   <dd>TruShell, a shell written in Rust</dd>
+      <dt>Subject</dt>   <dd>TruShell, a shell written in Rove</dd>
       <dt>Status</dt>    <dd class="warn">alpha</dd>
       <dt>Source</dt>    <dd><a href="https://github.com/TruFoundation/TruShell">github.com/TruFoundation/TruShell</a></dd>
-      <dt>Updated</dt>   <dd>September 2026</dd>
+      <dt>Updated</dt>   <dd>December 2026</dd>
     </dl>
 
     <h1>TruShell</h1>
-    <p class="lead">A shell, written in Rust. It is alpha. It is not finished, it is not a bash replacement, and you should not trust it with anything you can't afford to lose.</p>
+    <p class="lead">A shell for people, and a terminal for AI agents, written in <a href="https://github.com/rove-language/rove">Rove</a>. It is alpha. It is not finished, it is not a bash replacement, and you should not trust it with anything you can't afford to lose.</p>
     <p>We're building it because we think a shell can be safer by default than the ones we all use, and the only way to find out whether that's true is to write one and see. This page says what exists, what doesn't, and what we're still arguing about. Feedback is welcome, especially the unflattering kind.</p>
 
     <div class="actions">
@@ -263,35 +263,37 @@ trushell&gt; <span class="cursor" aria-hidden="true"></span></code></pre>
         <li>Don't set it as your login shell.</li>
         <li>Don't run scripts you don't trust under it and assume it protects you. WASM plugins run inside a capability sandbox. The commands you type do not. They run with your full privileges, as in any other shell.</li>
         <li>Nobody outside the project has done a security review.</li>
-        <li>We haven't measured performance. Rust rules out a class of memory bugs. It doesn't make a design safe or fast, and we won't claim either until we have numbers or a review.</li>
-        <li>Linux is what we build and test on. macOS may work, may not. Windows: no.</li>
+        <li>We haven't measured the shell's speed, and we won't claim any until we have numbers.</li>
+        <li>CI tests it on Linux and macOS. It is written on Linux. Windows: no.</li>
       </ul>
     </section>
 
     <section aria-labelledby="works">
       <h2 id="works">What works today</h2>
-      <p>As far as we know. This list is only as good as our testing, and we haven't re-checked every line.</p>
+      <p>As far as our tests show.</p>
       <ul>
         <li>An interactive prompt that runs ordinary Unix commands (<code>ls</code>, <code>cat</code>, <code>grep</code>) through your PATH.</li>
         <li>Pipes and redirects, including <code>&amp;&gt;</code>.</li>
-        <li>Job control and signal handling. Merged recently, so young.</li>
+        <li>For AI agents: <code>trushell do</code> and an MCP server. Commands never block, failures are said first, long output is cut with marks, and changed files are listed and can be undone.</li>
+        <li>Job control: Ctrl-Z, <code>&amp;</code>, <code>jobs</code>, <code>fg</code> and <code>bg</code>.</li>
+        <li>Tab completion, and history with Ctrl-R.</li>
         <li>Variables, integer arithmetic, comparisons, and <code>{ ... }</code> blocks that return their last value.</li>
         <li>Numbers with units: <code>1mb</code>, <code>500ms</code>.</li>
-        <li>A PTY layer with a Linux backend, and a terminal emulator core. Both are new.</li>
+        <li>A terminal emulator core. Nothing uses it yet.</li>
         <li>A WASM plugin host with a capability model. A plugin declares what it needs in a JSON manifest, and one that imports an undeclared host function fails to load.</li>
-        <li>A dotfile importer and a compatibility linter.</li>
+        <li>Startup files such as <code>.bashrc</code> are read, and lines that need bash are reported.</li>
         <li>A POSIX compatibility spec with acceptance tests. It covers a small set of behaviours, not POSIX as a whole.</li>
-        <li>Linux packages (.deb and .rpm) and release binaries built by CI.</li>
+        <li>Linux packages (.deb and .rpm) built by CI.</li>
       </ul>
     </section>
 
     <section aria-labelledby="doesnt">
       <h2 id="doesnt">What doesn't work yet</h2>
       <ul>
-        <li>The docs don't describe <code>if</code>, <code>for</code>, <code>while</code> or functions, or how variable scope works. If they exist, the docs are wrong. If they don't, that's the biggest gap between us and a shell you can write scripts in.</li>
+        <li>TruShell's own language has no <code>if</code>, <code>for</code>, <code>while</code> or functions. Lines that use them go to bash. That's the biggest gap between us and a shell you can write scripts in.</li>
         <li>Our goal is that scripts written for <code>/bin/sh</code> run, with a fallback when they don't. We are nowhere near "run any sh script", and bash-only features are a separate, larger problem.</li>
         <li>The commands you run are not sandboxed. Only plugins are.</li>
-        <li>We're not sure how complete tab completion and history are.</li>
+        <li>Binary <code>.wasm</code> plugins. Only the text form, <code>.wat</code>, runs.</li>
       </ul>
 
       <p><span class="warn">Something we know is wrong.</span> If a line doesn't parse as a TruShell expression, we hand it to the system as an external command. A typo can turn into a PATH lookup, what a line means depends on what happens to be installed, and this is exactly where injection bugs live. We plan to remove it or make it explicit. It will break some things. That's fine, this is alpha.</p>
@@ -300,20 +302,22 @@ trushell&gt; <span class="cursor" aria-hidden="true"></span></code></pre>
 
     <section aria-labelledby="try">
       <h2 id="try">Try it</h2>
-      <p>You need Rust 1.70 or newer.</p>
+      <p>You need a C compiler, bash, git and curl. The script below installs the version of Rove we build with.</p>
       <div class="snippet">
         <pre id="build"><code>git clone https://github.com/TruFoundation/TruShell.git
 cd TruShell
-cargo build --release
-./target/release/trushell</code></pre>
+sh packaging/install_rove.sh
+export PATH="$HOME/.rove/bin:$PATH"
+rove build src/trushell.rv
+./src/trushell</code></pre>
         <button type="button" data-copy="build">Copy</button>
       </div>
-      <p>While hacking, <code>cargo run</code> is quicker, and <code>cargo test</code> runs the tests. Release binaries and Linux packages are on the <a href="https://github.com/TruFoundation/TruShell/releases">Releases page</a>. Treat them as lightly tested.</p>
+      <p>While hacking, <code>rove run src/trushell.rv</code> is quicker, and <code>rove test</code> runs the tests. What is on the <a href="https://github.com/TruFoundation/TruShell/releases">Releases page</a> today is still the older version, in Rust.</p>
     </section>
 
     <section aria-labelledby="origin">
       <h2 id="origin">Where it came from</h2>
-      <p>TruShell began as a Python program, a "productivity shell" with todos, jokes, world clocks and a CSV viewer. Version 2 replaced the engine with Rust. In July and August 2026 we ran a sprint to turn it into what it is trying to be now: a Linux- and POSIX-compatible shell with a terminal core and sandboxed WASM extensions.</p>
+      <p>TruShell began as a Python program, a "productivity shell" with todos, jokes, world clocks and a CSV viewer. Version 2 replaced the engine with Rust. In July and August 2026 we ran a sprint to turn it into what it is trying to be now: a Linux- and POSIX-compatible shell with a terminal core and sandboxed WASM extensions. In December 2026 we moved it all to Rove, and gave it a side for AI agents.</p>
       <p>That history is why odd leftovers are still lying around. We know. They're on the cleanup list.</p>
     </section>
 
@@ -330,7 +334,6 @@ cargo build --release
       <ul>
         <li>Extending the permission model from plugins to the commands you run, with a way to preview destructive actions and a record of who ran what.</li>
         <li>Data with types: lists and records through a pipeline, not guesses at columns in text.</li>
-        <li>A plain JSON interface for automated agents, which today scrape terminals built for humans.</li>
         <li>Running old bash scripts inside a sandbox so nobody has to rewrite them to try this.</li>
       </ul>
       <p>What we're not doing: bug-for-bug bash compatibility, and Windows support for now.</p>

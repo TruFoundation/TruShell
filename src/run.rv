@@ -1,12 +1,12 @@
 # Running a parsed line: variables, arithmetic with units, blocks,
 # commands, pipelines and redirects.
 #
-# TruShell's own engine only parses most of these today (it prints the
-# tree); this runs them, as its README describes.
+# (TruShell's first engine, in Rust, only parsed most of these.)
 
 use files
 use math
 use system
+use lexer
 use parser
 
 # A number with a unit, like 1mb or 500ms. Plain numbers stay numbers.
@@ -26,6 +26,9 @@ let UNITS = {
 type Session:
     names: dict = {}
     last_code: number = 0
+    before: number = 0     # what $? is: how the line before ended
+    signal: any = nothing  # what stopped the last program, like "SIGINT"
+    ended: any = nothing   # the code, once a line bash ran said `exit`
     line: text = ""             # the line being run, as typed
     background: bool = false    # it ended in &
     jobs: dict = {}             # job number to its line, until it's done
@@ -125,7 +128,7 @@ fn lookup(s, name):
     if from_env != nothing:
         return ok(from_env)
     if bare == "?":
-        return ok(s.last_code)
+        return ok(s.before)
     return err("${bare} isn't set")
 
 # Text with each $name in it replaced by its value.
@@ -148,7 +151,7 @@ fn expand(s, words):
         else:
             out += c
             i += 1
-    return ok(out)
+    return ok(out.replace(lexer.KEPT_DOLLAR, "$"))
 
 # A word for a program: ~ at the start is the home folder.
 fn word_for_program(s, value):
@@ -182,6 +185,7 @@ fn evaluate(s, node):
             var last = nothing
             for statement in body:
                 last = evaluate(s, statement)?
+                s.before = s.last_code   # $? in the next one
             return ok(last)
         parser.Identifier(name) => return run_stages(s, [parser.Command(name)])
         parser.Command(name, args) => return run_stages(s, [node])
@@ -303,9 +307,7 @@ fn builtin(s, words):
 
 # ---- job control: programs in the background (a line ending in `&`),
 # programs stopped with Ctrl-Z, and the `jobs`, `fg` and `bg` builtins.
-# TruShell's README lists job control. Its code passes Ctrl-Z on to the
-# program in front, but doesn't keep stopped programs as jobs yet; this
-# does what bash does.
+# They do what they do in bash.
 # Run commands joined by pipes: in front, or in the background when the
 # line ended in `&`.
 fn run_programs(s, commands, options):
@@ -320,6 +322,7 @@ fn run_programs(s, commands, options):
 # After programs had the terminal: if Ctrl-Z stopped them, they're a job.
 fn after_front(s, result, line):
     s.last_code = result["code"]
+    s.signal = result["signal"]
     let job = result["stopped"]
     if job != nothing:
         s.jobs[job] = line
@@ -423,6 +426,7 @@ test "variables and blocks":
     expect s.names["next_year"] == 31
     expect evaluate(s, parser.parse_line("\"Hello, $name! Next year you'll be $next_year.\"")?)? == "Hello, Alice! Next year you'll be 31."
     expect evaluate(s, parser.parse_line("'$name stays'")?)? == "$name stays"
+    expect evaluate(s, parser.parse_line("\"$name has \\$name\"")?)? == "Alice has $name"
     evaluate(s, parser.parse_line("let sum = \{ let a = 5; let b = 10; $a + $b \}")?)?
     expect s.names["sum"] == 15
     expect evaluate(s, parser.parse_line("$nope")?) == err("$nope isn't set")

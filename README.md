@@ -1,8 +1,9 @@
 # TruShell
 
-A shell, written in Rust. It is alpha. It is not finished, it is not a
-bash replacement, and you should not trust it with anything you can't
-afford to lose.
+A shell for people, and a terminal for AI agents, in one small program
+written in [Rove](https://github.com/rove-language/rove). It is alpha. It
+is not finished, it is not a bash replacement, and you should not trust it
+with anything you can't afford to lose.
 
 We're building it because we think a shell can be safer by default than
 the ones we all use, and the only way to find out whether that's true is
@@ -19,12 +20,106 @@ Python program, a "productivity shell" with todos, jokes, world clocks
 and a CSV viewer. Version 2 threw the engine out and rewrote it in
 Rust. In July and August 2026 we ran a sprint (v3) to turn it into what
 it is trying to be now: a Linux- and POSIX-compatible shell with a
-terminal core and sandboxed WASM extensions.
+terminal core and sandboxed WASM extensions. In December 2026 we moved the
+whole thing to Rove, and gave it a side for AI agents. The Rust code is in
+the git history.
 
 That history is why there are odd leftovers lying around: task-management
 ideas in the old roadmap, a few repository topics, possibly some old
 package pages. We know. They're on the cleanup list.
 
+
+## For AI agents
+
+An agent in a plain shell reads thousands of lines it doesn't need, hangs
+on a server that never ends, and misses that `tests | tail` failed. With
+TruShell the same command comes back like this:
+
+```console
+$ trushell do 'python3 -m pytest -v tests'
+[run 1: FAILED with code 1, 0.8s]
+...
+tests/test_many.py::test_case_0 PASSED                                   [  0%]
+[211 more like this, lines 9 to 219]
+tests/test_many.py::test_case_212 PASSED                                 [ 53%]
+tests/test_many.py::test_case_213 FAILED                                 [ 53%]
+...
+FAILED tests/test_many.py::test_case_213 - assert 213 != 213
+```
+
+- **Nothing blocks.** A command that takes long keeps running while the
+  agent goes on; `wait`, `read` and `stop` find it by its number.
+  `--until 'listening'` comes back the moment a server is ready.
+- **Failures show.** The exit code comes first, in words. If an early part
+  of a pipe failed, the report says so even when the line ended with 0.
+- **Short, and never quietly.** Colours, progress bars and runs of "ok"
+  lines go. Whatever is left out is marked with its line numbers, and
+  `read` gets exactly those lines without running the command again.
+- **Changed files are listed**, and `undo` puts them back.
+- **Questions don't hang.** A command that asks something says so, and
+  `type` answers it. (On macOS only when the question is left open on the
+  last line, as most are.)
+- **The folder and exported variables stay** from one line to the next.
+- **Slips are caught.** Deleting your home folder or a repository's `.git`,
+  or writing over a disk, is refused, and so is anything you list in
+  `~/.trushell/never`. Keys and tokens it knows are hidden from the output.
+
+The lines are bash, because that is what agents already write well.
+
+### Connect an agent
+
+Over MCP, for any agent that speaks it. In Claude Code:
+
+```console
+$ claude mcp add trushell -- /path/to/trushell mcp
+```
+
+Others take the same thing as JSON:
+
+```json
+{"mcpServers": {"trushell": {"command": "/path/to/trushell", "args": ["mcp"]}}}
+```
+
+Without MCP, any agent that has a shell can use `trushell do 'LINE'`:
+`trushell teach >> AGENTS.md` adds the few words it needs.
+
+### Watch it work
+
+`trushell watch`, in a terminal of your own, shows what the agent runs,
+live, with the files each command changed.
+
+### How much shorter
+
+Characters the agent has to read, from `tests/measure.sh` (plain bash is
+cut at 30,000 characters, TruShell at its default of 8,000):
+
+| Command | bash | TruShell |
+| --- | ---: | ---: |
+| `echo hello` | 6 | 22 |
+| `git status` | 62 | 80 |
+| `pytest -v`, 1 of 400 tests fails | 30,000 | 1,293 |
+| the same tests again | 30,000 | 358 |
+| `npm install express` | 463 | 439 |
+| `git log` of a big repository | 30,000 | 8,779 |
+| `grep -rn return` in it | 30,000 | 8,198 |
+| `ls -laR` of two folders | 1,476 | 1,492 |
+
+Tiny commands cost a little more, and long lists are shorter only because
+the cut comes sooner. The big saving is in builds and tests. Each run also
+takes about a tenth of a second more than plain bash.
+
+### What to know before trusting it
+
+- `undo` covers files in the folder's git repository (or the folder
+  itself). Not files that `.gitignore` leaves out, files over 20 MB, other
+  folders, or anything outside files, like a database. It needs `git`,
+  and never touches the repository's own `.git`.
+- Files aren't tracked in your home folder or `/tmp` themselves, which are
+  too broad; reports say so.
+- The checks on slips aren't a security wall. Run an agent you don't trust
+  in a container.
+- What commands print is kept in `~/.trushell` for 7 days, readable only
+  by you, with secrets as they were.
 
 ## Status, plainly
 
@@ -37,59 +132,65 @@ package pages. We know. They're on the cleanup list.
 - Nobody outside the project has done a security review. We have already
   had one shell-injection bug in the fallback path (see below) and we
   assume there are more.
-- We haven't measured performance. Rust rules out a class of memory
-  bugs. It does not make a design safe or fast, and we won't claim
-  either until we have numbers or a review.
-- Linux is the platform we build and test on. The PTY layer is Linux-only
-  as far as we know. macOS may work, may not. Windows: no.
+- We haven't measured the shell's speed. For agents we have a small table
+  of how much shorter the output gets, above, and nothing else.
+- We've tested the agent side with scripts and an MCP client. No agent has
+  done real work through it yet.
+- CI tests it on Linux and macOS. It's written on Linux. Windows: no.
 
 
 ## What works today
 
-As far as we know. This list is only as good as our testing, and the
-v3 sprint moved a lot of code quickly.
-
-- An interactive prompt that runs ordinary Unix commands (`ls`, `cat`,
-  `grep`, ...) through your PATH.
-- Pipes and redirects, including `&>`.
-- Job control and signal handling (merged in v3, so young).
-- Variables (`let name = "Alice"`, used as `$name`), integer arithmetic,
-  comparisons, and `{ ... }` blocks that return their last value.
-- Numbers with units: `1mb`, `500ms`.
-- A PTY abstraction with a Linux backend, and a terminal emulator core
-  (VT sequences, Unicode). Both are new and neither has had much abuse.
-- A WASM plugin host with a capability model. A plugin ships a JSON
-  manifest declaring what it needs, and a plugin that imports a host
-  function it didn't declare fails to load. Example plugins live in
-  `examples/plugins/`.
-- A dotfile importer and a compatibility linter.
-- A POSIX compatibility spec with acceptance tests. Read the spec before
-  you get excited: it covers a small, specific set of behaviours, not
-  "POSIX" as a whole.
-- Linux packages (.deb/.rpm) and release binaries built by CI.
-
-<!-- VERIFY each bullet against main before publishing. Several come from
-     the v3 sprint checklist and release notes, not from us running the
-     code. Delete anything that doesn't hold up. -->
+- A prompt that runs programs found through your PATH, with quoted
+  arguments kept whole, `cd` (home with no folder), and `exit`.
+- Pipes (`a | b | c`, the output flowing as it's made) and redirects:
+  `>`, `>>`, `<`, `2>`, `2>>` and `&>`.
+- `let name = value`, then `$name` in commands and in double-quoted text.
+  Environment variables read the same way, and `$?` is the last exit code.
+- Whole-number arithmetic and comparisons, and numbers with units: sizes
+  (`b`, `kb`, `mb`, `gb`, `tb`) and times (`ms`, `s`, `min`, `h`, `d`).
+  `1mb + 512kb` is `1536kb`; mixing a size and a time is an error.
+- `{ ... }` blocks that run their statements and give back the last value.
+- Ctrl-C stops the program that is running, not the shell. Ctrl-D ends it.
+- Job control: Ctrl-Z stops the program in front, a line ending in `&`
+  runs in the background, and `jobs`, `fg` and `bg` work as in bash.
+- Lines that need more run in bash and keep what they change: `&&`, `||`,
+  `;`, `*.txt`, `$(date)`, `for`, `export`.
+- Tab finishes the names of commands and files.
+- A line editor: arrow keys, Home and End, the Emacs keys (Ctrl-A, Ctrl-E,
+  Ctrl-K, Ctrl-U, Ctrl-W), history across sessions in
+  `~/.trushell_history`, and Ctrl-R to search it.
+- Startup files: `.bashrc`, `.profile` and friends are read, and lines
+  that need bash or zsh (`export`, `alias`, `source`, `set -o`) are
+  reported.
+- Plugins: `plugin manifest FILE.json` reads and checks a manifest, and
+  `plugin run FILE.wat [input]` runs a plugin. A plugin gets only the host
+  functions its manifest asks for (`host_log`, `host_get_env`); one that
+  imports anything else fails to load. Examples: `examples/plugins/`.
+- A terminal emulator core (cursor moves, clearing, scrolling). Nothing
+  uses it yet.
+- `trushell -c 'LINE'` runs one line and ends with its exit code.
+- A [compatibility spec](POSIX_COMPATIBILITY_SPEC.md) with tests. It covers
+  four behaviours, not "POSIX" as a whole.
+- Linux packages (.deb and .rpm), built by CI.
 
 
 ## What doesn't work yet
 
-- The docs don't describe `if`, `for`, `while` or functions, or how
-  variable scope works. If they exist, the docs are wrong. If they
-  don't, that's the biggest gap between us and a shell you can write
-  scripts in.
+- TruShell's own language has no `if`, `for`, `while` or functions, and no
+  scope to speak of. Lines that use them go to bash. That's the biggest
+  gap between us and a shell you can write scripts in.
+- Running a script file: only lines typed, piped in or given with `-c`.
 - Our goal is that scripts written for `/bin/sh` run, with a fallback
   when they don't. We are nowhere near "run any sh script". The
   compatibility spec is a start, not a finish, and bash-only features
   are a separate, larger problem.
 - The commands you run are not sandboxed. Only plugins are.
-- Tab completion and history: the README used to list history as both a
-  feature and a roadmap item. We need to find out which is true.
-- Not everything on this list has been checked against the code.
-
-<!-- VERIFY: several of these come from missing documentation, not from
-     reading the source. Confirm each one, then fix the wording. -->
+- Binary `.wasm` plugins. Only the text form (`.wat`) runs, through the
+  small interpreter in `src/rove_packages/wat/`. It knows the 32-bit
+  integer instructions, blocks, loops, branches, calls and memory. The
+  Rust version could run both forms.
+- Lines longer than the screen are drawn badly while you type them.
 
 
 ## Something we know is wrong
@@ -116,17 +217,20 @@ list.
 
 ## Try it
 
-You need current stable Rust (edition 2021). The minimum supported version
-has not been verified yet; see TS-004.
+You need [Rove](https://github.com/rove-language/rove#install) 0.6.0, a C
+compiler, bash, git and curl. The script below installs exactly the Rove we
+build with; if `rove version` already says 0.6.0, skip that line and the one
+after it.
 
     git clone https://github.com/TruFoundation/TruShell.git
     cd TruShell
-    cargo build --release
-    ./target/release/trushell
+    sh packaging/install_rove.sh
+    export PATH="${ROVE_HOME:-$HOME/.rove}/bin:$PATH"
+    rove build src/trushell.rv
+    ./src/trushell
 
-Or, while hacking:
-
-    cargo run
+The program is one file. Copy it anywhere. While hacking,
+`rove run src/trushell.rv` is quicker.
 
 A session looks like this:
 
@@ -136,16 +240,56 @@ A session looks like this:
     trushell> echo "Hello, $name! Next year you'll be $next_year."
     trushell> cat server.log | grep "ERROR" > errors.txt
     trushell> let sum = { let a = 5; let b = 10; $a + $b }
+    trushell> 1mb + 512kb
+    1536kb
 
-Tests:
+Tests, from the top of the repository:
 
-    cargo test
+    rove test
 
-Release binaries and Linux packages come out of CI. See the Releases
-page and `packaging/` for what is actually published. Treat them as
-lightly tested.
+Each file in `src/` has its own `test` blocks. `tests/sessions.rv` types
+whole sessions into the shell, and `tests/agents.rv` uses it the way an
+agent does, over MCP too.
 
-Please run `cargo fmt` and `cargo clippy` before sending anything.
+Linux packages come out of CI: see `packaging/`. What's on the Releases
+page today is still the Rust version.
+
+Please run `rove check` and `rove test` before sending anything.
+
+
+## The files
+
+| File | What it does |
+| --- | --- |
+| `src/trushell.rv` | the interactive shell: the prompt, startup files, builtins, plugins |
+| `src/commands.rv` | the words after `trushell`: `do`, `read`, `undo` and the rest |
+| `src/mcp.rv` | the MCP server |
+| `src/tools.rv` | the six things an agent can do, the same for both |
+| `src/agent.rv` | waiting for a run, and the report on it |
+| `src/runs.rv` | starting, following and stopping runs |
+| `src/clean.rv` | making output short, and hiding secrets |
+| `src/saves.rv` | which files a run changed, and undo |
+| `src/guard.rv` | the slips it refuses |
+| `src/watching.rv` | `trushell watch` |
+| `src/sh.rv` | lines the interactive shell gives to bash |
+| `src/complete.rv` | Tab |
+| `src/lexer.rv` | turns a line into tokens |
+| `src/parser.rv` | turns tokens into a tree |
+| `src/run.rv` | runs the tree: variables, units, blocks, commands, pipes, redirects, jobs |
+| `src/lineedit.rv` | the line editor and history |
+| `src/words.rv` | splits a plain command line the way sh does |
+| `src/dotfiles.rv` | reads other shells' startup files |
+| `src/terminal.rv` | the terminal emulator core |
+| `src/plugins.rv` | plugin manifests, and running plugins with their capabilities |
+| `examples/plugins/` | example plugins |
+| `src/rove_packages/wat/` | a WebAssembly text interpreter, its own package |
+| `tests/sessions.rv` | whole sessions of the interactive shell |
+| `tests/agents.rv` | what an agent does |
+| `tests/measure.sh` | the table above |
+| `packaging/` | installing Rove, the packages and their check |
+
+[`docs/NOTES.md`](docs/NOTES.md) has the reasons behind the design, and
+what comes next.
 
 
 ## Where we're heading
@@ -166,8 +310,6 @@ turn out worse than they sound:
   with a way to preview destructive actions and a record of who ran what.
 - Data with types: lists and records through a pipeline instead of
   guessing at columns in text.
-- A plain JSON interface for automated agents, which today scrape
-  terminals built for humans.
 - Running old bash scripts inside a sandbox so nobody has to rewrite
   them to try this.
 

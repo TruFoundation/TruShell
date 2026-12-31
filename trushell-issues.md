@@ -43,8 +43,8 @@ Open an issue. Please include:
   - the exact input, the output you got, and the output you expected
   - whether it still happens with no config file
 
-A minimal reproducer beats a long description. If it crashes, run with
-`RUST_BACKTRACE=1` and paste the backtrace.
+A minimal reproducer beats a long description. If it crashes, paste the
+whole message.
 
 Security problems: do not file a public issue. See the Security tab on
 the repository for how to contact us privately.
@@ -82,6 +82,12 @@ checking, hardening and documenting what the sprint landed, not
 starting from scratch. Entries marked "unconfirmed" are still inferred
 from documents and haven't been reproduced against the code.
 
+In December 2026 the Rust code was replaced by one in Rove. It covers that
+checklist except that only plugins in the text form (`.wat`) run, and that
+there is no PTY abstraction (the Rust version had only the dependency for
+one). What an entry says about the code may still describe the Rust
+version; entries we have looked at since say so.
+
 
 ## Index
 
@@ -98,7 +104,7 @@ from documents and haven't been reproduced against the code.
       TS-012  exec: signals, zombies, terminal state on exit
       TS-013  expand: globbing, tilde, env, command substitution
       TS-014  builtins: only cd and exit are specified
-      TS-015  repl: history and completion status unclear
+      TS-015  repl: history and completion are basic
       TS-016  config: run modes and rc file loading
       TS-017  test: conformance suite, differential tests, fuzzing
 
@@ -116,7 +122,7 @@ from documents and haven't been reproduced against the code.
       TS-026  lang: only int, string and units; no list or record
       TS-027  pipeline: values between commands are bytes only
       TS-028  cmd: no machine-readable command descriptions
-      TS-029  agent: no non-interactive protocol
+      TS-029  agent: no sandbox or plan for agents
       TS-030  errors: free-text messages, no stable codes
 
     M4 compatibility
@@ -269,10 +275,9 @@ to be wrong until proven otherwise:
   - Status. In bash `false | true` succeeds unless pipefail is set. We
     want a pipeline to fail if any stage fails, by default, with the
     per-stage list in `$pipestatus`.
-  - SIGPIPE. The Rust runtime sets SIGPIPE to ignored at startup, and
-    ignored signals stay ignored across exec. Children then see EPIPE
-    errors where they should quietly die (`yes | head -1`). It has to be
-    reset to default in the child before exec.
+  - SIGPIPE. If the shell ignores SIGPIPE, its children do too, and see
+    EPIPE errors where they should quietly die. `yes | head -1` ends
+    cleanly in the Rove version; there is no test for it yet.
   - stderr. `&>` is documented. `2>&1` must dup2 onto the same file
     descriptor so output interleaves correctly, not merge two pipes
     later.
@@ -317,13 +322,11 @@ What we want: SIGCHLD reaps and updates job state. SIGINT at the prompt
 clears the line and redraws. SIGHUP and SIGTERM go to running jobs, then
 we exit (whether jobs survive SIGHUP, like bash `huponexit`, is a
 decision to make and document). Terminal settings are restored on every
-exit path, including a panic. A panic prints its report and exits 70
+exit path, including a crash. A crash prints its report and exits 70
 instead of dying mid-line.
 
-Prefer signal-hook or a self-pipe over doing work in a handler.
-
 Done when: after 1000 short commands `ps` shows no defunct children, and
-a forced panic in a builtin leaves the terminal usable.
+a forced crash in a builtin leaves the terminal usable.
 
 
 ### TS-013  expand: globbing, tilde, env, command substitution
@@ -370,17 +373,16 @@ Done when: each builtin has a section in docs/reference/builtins.md,
 `--help`, and a success and a failure test.
 
 
-### TS-015  repl: history and completion status unclear
+### TS-015  repl: history and completion are basic
 
 Kind: doc   Severity: medium   Status: unconfirmed
 
-The README lists "interactive REPL with history" under features and
-"command history and tab completion" under the roadmap. Both cannot be
-true. Whichever it is, a shell without decent history and completion
-does not get used daily, which means nobody dogfoods it.
+Both exist: history in `~/.trushell_history` (the last 1000 lines, with
+Ctrl-R to search), and Tab for the names of commands and files. Lines
+longer than the screen are drawn badly. A shell without decent history and
+completion does not get used daily, which means nobody dogfoods it.
 
-Plan: pick an established line-editor crate (reedline or rustyline;
-write down why in the PR). History goes in
+Plan: History goes in
 $XDG_STATE_HOME/trushell/history with timestamp, cwd, exit status and
 duration; lines starting with a space are not stored. Completion for
 commands, paths and variables, with a hook for plugins and command
@@ -393,6 +395,9 @@ corrupt it. Target: startup under 50 ms with a 100k-line history.
 ### TS-016  config: run modes and rc file loading
 
 Kind: missing   Severity: medium   Status: open
+
+`trushell -c 'LINE'` works: no config, no prompt, and it ends with the
+line's exit code. Script files don't run yet.
 
 The roadmap names `~/.trushellrc` and `.bashrc`/`.zshrc` helpers. It does
 not say when any config is read, or how to run a script or a one-liner.
@@ -430,8 +435,8 @@ Three layers:
      TruShell for the parts that are supposed to match sh (quoting,
      redirections, pipelines). Deliberate differences go on an
      allow-list, each with a reason. Skip cleanly when dash is absent.
-  3. Fuzzing: cargo-fuzz on the lexer and parser. Must never panic or
-     hang, and print-then-reparse must be stable. Nightly job, ten
+  3. Fuzzing: random lines into the lexer and parser. Must never crash
+     or hang, and print-then-reparse must be stable. Nightly job, ten
      minutes.
 
 Every fixed bug adds a regression test. That goes in CONTRIBUTING.
@@ -711,9 +716,16 @@ Keep the format small. The more it models, the less likely the people who
 maintain other tools are to ever adopt it.
 
 
-### TS-029  agent: no non-interactive protocol
+### TS-029  agent: no sandbox or plan for agents
 
-Kind: missing   Severity: high   Status: open
+Kind: missing   Severity: high   Status: partly done
+
+Done: `trushell mcp` (and `trushell do`) give an agent sessions, timeouts,
+cancelling, stopping everything a run started, and output limits with
+markers. It speaks MCP, JSON-RPC lines on stdin and stdout, so agents that
+exist today can use it. Not done: the sandbox and `denied`, `plan`, a log
+with an actor, and stdout and stderr apart. The original proposal, for
+what's left:
 
 Automated agents currently drive a shell through a pseudo-terminal,
 scrape prompts and screen output, and use whichever shell they were
@@ -827,9 +839,10 @@ into a container or onto a server, or it will not be tried.
 
 Plan: SemVer tags built by CI, with release notes (the existing tags
 are v1.0, v1.3, v2, v3, which aren't SemVer). Static binaries
-for x86_64 and aarch64 musl, and macOS. SHA-256 checksums and detached
+for x86_64 and aarch64 Linux, and macOS. SHA-256 checksums and detached
 signatures (minisign or cosign; pick one and document verification).
-SBOM with each release. Pin the toolchain in rust-toolchain.toml.
+SBOM with each release. The version of Rove is pinned in
+packaging/install_rove.sh.
 .deb, .rpm, Homebrew and AUR packages; finish each one or delete it, and
 put the status in packaging/README. The binary only goes into
 /etc/shells when the user asks.
@@ -880,8 +893,8 @@ Things we are not going to do
 Pick an entry, say so in its issue so two people do not do the same work,
 and open the PR against main. Design-heavy entries (marked "needs
 design") want the RFC discussed first; please do not send a 2000-line
-patch for TS-018. Every PR should pass `cargo fmt`, `cargo clippy` and
-`cargo test`, and add a test for whatever it fixes.
+patch for TS-018. Every PR should pass `rove check` and
+`rove test`, and add a test for whatever it fixes.
 
 When you fix something listed here, delete the entry (or move it to the
 changelog) in the same PR.
