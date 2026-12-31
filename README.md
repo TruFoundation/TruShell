@@ -57,7 +57,8 @@ FAILED tests/test_many.py::test_case_213 - assert 213 != 213
   `read` gets exactly those lines without running the command again.
 - **Changed files are listed**, and `undo` puts them back.
 - **Questions don't hang.** A command that asks something says so, and
-  `type` answers it.
+  `type` answers it. (On macOS only when the question is left open on the
+  last line, as most are.)
 - **The folder and exported variables stay** from one line to the next.
 - **Slips are caught.** Deleting your home folder or a repository's `.git`,
   or writing over a disk, is refused, and so is anything you list in

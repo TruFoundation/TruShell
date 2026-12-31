@@ -55,7 +55,7 @@ fn step(home, w: Watch):
         if w.until != "" and raw_output(home, w.run["id"])[0].contains(w.until):
             return "found"
     else if w.run["can_type"] and now - w.grew > 0.7 and check:
-        if runs.wants_typing(w.run, raw_output(home, w.run["id"])[0]):
+        if runs.wants_typing(home, w.run, raw_output(home, w.run["id"])[0]):
             return "typing"
     if now >= w.deadline:
         return "time"

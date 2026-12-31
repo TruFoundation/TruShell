@@ -82,9 +82,14 @@ test "what a line leaves running is told and can be stopped":
     expect not says(["do", "echo quiet"]).contains("left something")
 
 test "questions are answered with type, or said to be unanswered":
-    let r = says(["do", "read -r a; echo \"got $a\"", "--can-type"])
+    let r = says(["do", "printf 'Name: '; read -r a; echo \"got $a\"", "--can-type"])
     expect r.contains("waiting for someone to type")
     expect says(["type", "{number_in(r)}", "yes please"]).contains("got yes please")
+    # Without a prompt only Linux can tell.
+    if files.exists("/proc/self/wchan"):
+        let silent = says(["do", "read -r a; echo \"got $a\"", "--can-type"])
+        expect silent.contains("waiting for someone to type")
+        expect says(["type", "{number_in(silent)}", "me"]).contains("got me")
     expect says(["do", "printf 'Go on? [y/N] '; read -r a || exit 1"]).contains("nobody could answer")
 
 test "long output is cut with its line numbers, and can be read":
