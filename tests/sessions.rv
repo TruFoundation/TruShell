@@ -68,6 +68,8 @@ test "-c runs a line, prints only what it prints, and ends with its code":
     expect one_line("exit 3")["code"] == 3
     expect one_line("cd /\npwd")["output"] == "/\n"
     expect one_line("false || exit 4")["code"] == 4
+    expect one_line("ls /surely/not/here\nexit $?\necho went on")["code"] == 2
+    expect one_line("let a = 7\nexit $a")["code"] == 7
     let guarded = one_line("cd /missing || exit 5\necho went on")
     expect guarded["code"] == 5
     expect guarded["output"] == ""

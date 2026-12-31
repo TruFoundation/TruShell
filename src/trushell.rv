@@ -133,7 +133,8 @@ fn run_line(session, typed):
     if first.length > 0 and first[0] == "plugin":
         plugin_command(first)
         return nothing
-    if sh.needed(line):
+    # `exit $?` and the like: the plain forms never get here.
+    if sh.needed(line) or (first.length > 0 and first[0] == "exit"):
         run_in_bash(session, line)
         return nothing
     match parser.parse_line(line):

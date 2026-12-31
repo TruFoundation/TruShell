@@ -14,6 +14,9 @@ fn needed(line):
     if words.length == 0:
         return false
     let first = words[0]
+    # (cd src; ls), a part of its own; (1 + 2) is TruShell's.
+    if first.find_all("^\\([A-Za-z_./~]").length > 0:
+        return true
     if first == "let" or first.find_all("^[$0-9\{(\"']").length > 0:
         return false
     if SH_WORDS.contains(first) or first.find_all("^[A-Za-z_][A-Za-z0-9_]*=").length > 0:
@@ -87,9 +90,9 @@ fn take_over(left, but_not = []):
                 system.set_env(at, value)
 
 test "which lines are for bash":
-    for line in ["make && make test", "ls *.txt", "echo $(date)", "export A=1", "for i in 1 2; do echo $i; done", "cd src; ls", "make 2>&1", "A=1 env", "false || true"]:
+    for line in ["make && make test", "ls *.txt", "echo $(date)", "export A=1", "for i in 1 2; do echo $i; done", "cd src; ls", "make 2>&1", "A=1 env", "false || true", "(cd src; ls)", "(exit 4)"]:
         expect needed(line)
-    for line in ["ls -la", "echo \"a && b\"", "echo 'x*'", "let a = 5 * 3", "$a * 2", "5 * 3", "echo $?", "cat a | grep b > c", "filter \{ $it.size > 1mb \}", "\{ let a = 1; $a \}"]:
+    for line in ["ls -la", "echo \"a && b\"", "echo 'x*'", "let a = 5 * 3", "$a * 2", "5 * 3", "(1 + 2) * 3", "echo $?", "cat a | grep b > c", "filter \{ $it.size > 1mb \}", "\{ let a = 1; $a \}"]:
         expect not needed(line)
 
 test "exit in a line is noticed, but not in a part in brackets":
