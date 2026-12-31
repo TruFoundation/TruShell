@@ -3,7 +3,7 @@
 # TruShell, for the same commands. Plain bash is what a program printed,
 # cut at 30,000 characters (what coding agents commonly allow).
 #
-#   tests/measure.sh ./trushell FOLDER     FOLDER is a git repository to look around in
+#   tests/measure.sh src/trushell FOLDER     FOLDER is a git repository to look around in
 shell=$(realpath "$1") repo=$(realpath "$2")
 work=$(mktemp -d); export TRUSHELL_HOME=$(mktemp -d); cd "$work" || exit 1
 mkdir tests; python3 - <<'P'
@@ -25,6 +25,6 @@ both "pytest -v, 1 of 400 fails" "$work" "python3 -m pytest -v tests"
 printf '%-34s %9s %9s\n' "the same tests again" "$(python3 -m pytest -v tests 2>&1 | head -c 30000 | wc -m)" "$("$shell" do "python3 -m pytest -v tests" --session again | wc -m)"
 both "npm install, 60 packages" "$work" "rm -rf node_modules package*.json; npm init -y; npm install express"
 both "git log of the repository" "$repo" "git log"
-both "grep -rn 'return' in it" "$repo" "grep -rn return --include=*.rs ."
+both "grep -rn 'return' in it" "$repo" "grep -rn return --include=*.rv ."
 both "ls -laR of it" "$repo" "ls -laR docs tests"
 rm -r "$work" "$TRUSHELL_HOME"

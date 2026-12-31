@@ -225,7 +225,7 @@ fn load_history(path):
     return lines
 
 # Add a line to the history and its file; a line the same as the last isn't
-# added again. The file is made readable only by its owner, as TruShell does.
+# added again. The file is made readable only by its owner.
 fn remember(history, path, line):
     if line == "" or (history.length > 0 and history[history.length - 1] == line):
         return nothing

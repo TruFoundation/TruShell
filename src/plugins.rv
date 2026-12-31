@@ -1,8 +1,9 @@
 # Plugins: a WebAssembly module with a JSON manifest beside it saying its
 # name, version, the plugin API version, and the capabilities it needs.
 #
-# Follows TruShell's src/wasm_host.rs. Modules are run by the wat package,
-# a small interpreter, so only text modules (.wat) run for now.
+# The rules are those of TruShell's first plugin host, in Rust. The wat package
+# runs the modules. It's a small interpreter, so only text modules (.wat)
+# run for now.
 
 use files
 use json
@@ -141,29 +142,30 @@ fn host_get_env(inst, args):
     wat.write_bytes(inst, args[2], fits)?
     return ok([fits.length])
 
+# `rove test` runs these in this folder, src.
 test "reads the example manifests":
-    let echo = load_manifest("plugins/log_echo.wat")?
+    let echo = load_manifest("../examples/plugins/log_echo.wat")?
     expect echo == Manifest("log-echo", "0.1.0", "1.0", ["logging"])
-    let env = load_manifest("plugins/env_logger.json")?
+    let env = load_manifest("../examples/plugins/env_logger.json")?
     expect env.capabilities == ["logging", "environment-get"]
 
 test "says what's wrong with a manifest":
-    expect load_manifest("plugins/nothing-here.wat") == err("Plugin manifest missing: plugins/nothing-here.json")
+    expect load_manifest("../examples/plugins/nothing-here.wat") == err("Plugin manifest missing: ../examples/plugins/nothing-here.json")
     expect manifest_from({"name": "x", "version": "1", "api_version": "2.0", "capabilities": []}) == err("Unsupported plugin API version: 2.0")
     let unknown = manifest_from({"name": "x", "version": "1", "api_version": "1.0", "capabilities": ["network"]})
     expect unknown == err("Invalid plugin manifest: unknown capability `network`, expected one of `logging`, `environment-get`")
 
 test "runs the example plugins":
-    expect run("plugins/log_echo.wat", "hello there") == ok(["hello there"])
-    expect run("plugins/greet.wat", "Ada") == ok(["Hello, Ada!"])
+    expect run("../examples/plugins/log_echo.wat", "hello there") == ok(["hello there"])
+    expect run("../examples/plugins/greet.wat", "Ada") == ok(["Hello, Ada!"])
 
 test "a plugin gets only the capabilities it asks for":
-    let why = run("plugins/sneaky.wat", "x")
+    let why = run("../examples/plugins/sneaky.wat", "x")
     expect why == err("Failed to instantiate plugin: unknown import: `env::host_get_env` has not been defined")
 
 test "reads the environment for plugins that ask":
     system.set_env("TRUSHELL_PLUGIN_TEST", "it works")
-    expect run("plugins/show_env.wat", "TRUSHELL_PLUGIN_TEST") == ok(["TRUSHELL_PLUGIN_TEST", "it works"])
+    expect run("../examples/plugins/show_env.wat", "TRUSHELL_PLUGIN_TEST") == ok(["TRUSHELL_PLUGIN_TEST", "it works"])
 
 test "says what's wrong with a module":
-    expect run("plugins/log_echo.wasm", "") == err("Failed to read plugin module: only text modules (.wat) can run for now, not plugins/log_echo.wasm")
+    expect run("../examples/plugins/log_echo.wasm", "") == err("Failed to read plugin module: only text modules (.wat) can run for now, not ../examples/plugins/log_echo.wasm")

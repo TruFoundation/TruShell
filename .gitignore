@@ -1,14 +1,7 @@
-# Rust build artifacts
-target/
-**/*.rs.bk
-
-# Compiled libraries and debug symbols
-*.pdb
-*.exp
-*.ilk
-*.lib
-
-# Cargo.lock
+# What `rove build` makes
+/src/trushell
+/src/*.c
+/dist/
 
 # Editor and IDE droppings
 .vscode/
@@ -25,15 +18,9 @@ Thumbs.db
 desktop.ini
 ._*
 
-# Test outputs, logs, and coverage
+# Logs and scratch files
 *.log
 *.tmp
-*.gcda
-*.gcno
-*.gcov
-coverage/
-*.profdata
-*.prof
 
 # Local environment overrides
 .env

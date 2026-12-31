@@ -9,14 +9,14 @@ use time
 
 fn project_folder():
     for path in [".", ".."]:
-        if files.exists("{path}/trushell.rv"):
+        if files.exists("{path}/src/trushell.rv"):
             return files.full_path(path)
-    stop("run the tests from the trushell folder: rove test")
+    stop("run the tests from the top of the repository: rove test")
 
 # The program, built once for all the tests here.
 fn built():
     let place = files.temp_folder()
-    files.copy(project_folder(), "{place}/src")
+    files.copy("{project_folder()}/src", "{place}/src")
     let made = system.run(["rove", "build", "trushell.rv"], {"folder": "{place}/src"})
     if made["code"] != 0:
         stop("couldn't build trushell: {made["output"]}{made["errors"]}")

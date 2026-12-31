@@ -6,124 +6,48 @@ on:
       - "v*"
   workflow_dispatch:
 
-env:
-  CARGO_TERM_COLOR: always
+permissions:
+  contents: read
 
 jobs:
-  build-and-test:
-    name: Build and test before packaging
+  package:
+    name: Build, install and check the packages
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@stable
+      - run: sh packaging/install_rove.sh
 
-      - uses: Swatinem/rust-cache@v2
+      - run: rove check && rove test
 
-      - run: cargo build --release --all-targets
-      - run: cargo test
-
-  package-deb:
-    name: Build .deb
-    needs: build-and-test
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Install cargo-deb
-        run: cargo install cargo-deb --locked
-
-      - name: Build .deb
-        run: cargo deb
-
-      - name: Upload DEB artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: trushell-deb
-          path: target/debian/*.deb
-          if-no-files-found: error
-
-  package-rpm:
-    name: Build .rpm
-    needs: build-and-test
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Build release binary
-        run: cargo build --release
+      - run: rove build src/trushell.rv
 
       - name: Install fpm
         run: |
           sudo apt-get update
-          sudo apt-get install -y ruby ruby-dev build-essential rpm
+          sudo apt-get install -y ruby ruby-dev build-essential rpm cpio
           sudo gem install --no-document fpm
 
-      - name: Build .rpm
+      - name: Build both packages
         run: |
-          # Writes target/rpm/trushell_<version>_x86_64.rpm, which the
-          # upload step below picks up.
-          bash packaging/build_rpm.sh target/release/trushell
+          bash packaging/build_deb.sh src/trushell
+          bash packaging/build_rpm.sh src/trushell
 
-      - name: Upload RPM artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: trushell-rpm
-          path: target/rpm/*.rpm
-          if-no-files-found: error
-
-  # Checks that each package installs an executable trushell where PATH
-  # will find it. It does not run packaging/acceptance_test.sh yet: that
-  # script checks `trushell --version` and `trushell -c`, which do not
-  # exist until TS-016. ci.yml's acceptance job tracks that on every PR;
-  # once it passes, call the script here too (after each install step).
-  acceptance:
-    name: Package install check
-    needs: [package-deb, package-rpm]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install package testing tools
+      - name: Extract and check the RPM
         run: |
-          sudo apt-get update
-          sudo apt-get install -y cpio rpm
+          mkdir extracted
+          rpm2cpio dist/*.rpm | (cd extracted && cpio -idm)
+          PATH="$PWD/extracted/usr/local/bin:$PATH" bash packaging/acceptance_test.sh
 
-      - name: Download DEB artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: trushell-deb
-          path: artifacts/deb
-
-      - name: Download RPM artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: trushell-rpm
-          path: artifacts/rpm
-
-      - name: Install and check DEB
-        shell: bash
+      - name: Install and check the DEB
         run: |
-          sudo dpkg -i artifacts/deb/*.deb
-
-          test -x /usr/bin/trushell
+          sudo dpkg -i dist/*.deb
           [ "$(command -v trushell)" = /usr/bin/trushell ]
+          bash packaging/acceptance_test.sh
 
-      - name: Extract and check RPM
-        shell: bash
-        run: |
-          rm -rf artifacts/rpm/extracted
-          mkdir -p artifacts/rpm/extracted
-
-          rpm2cpio artifacts/rpm/*.rpm |
-            (cd artifacts/rpm/extracted && cpio -idm)
-
-          test -x artifacts/rpm/extracted/usr/local/bin/trushell
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trushell-packages
+          path: dist/*
+          if-no-files-found: error

@@ -1,7 +1,8 @@
 # Turning a line into tokens: words, numbers, strings, operators.
 #
-# This follows TruShell's lexer (src/parser.rs): the same tokens, made by
-# the same rules, so a line means the same thing in both.
+# The rules are the ones TruShell's first parser had, in Rust, so a line
+# still means what it meant there. What's new is `touches`: the parser needs
+# it to see that my-file is one word and not two.
 
 # One token. `kind` says what it is: a word like "identifier", "number",
 # "string", "flag", "boolean", "fd" or "let", or the operator itself, like
@@ -10,6 +11,7 @@ type Token:
     kind: text
     text: text = ""
     quote: text = ""   # for a string: the quote it was written in
+    touches: bool = false   # no space between it and the token before
 
 let OPERATOR_STARTS = "|<>&()\{\},;=+-*/"
 
@@ -50,8 +52,13 @@ fn tokenize(line):
             return chars[k]
         return ""
 
+    var counted = 0      # the tokens `touches` is settled for
+    var ended = -1       # where the last of them ended
+    var began = 0
+
     while i < n:
         let c = chars[i]
+        began = i
         if is_space(c):
             i += 1
         else if starts_path(chars, i):
@@ -152,6 +159,10 @@ fn tokenize(line):
             else:
                 tokens.add(Token("-"))
                 i += 1
+        else if c == "\\":
+            return err("A backslash is for sh to read")
+        else if c == "#" and (i == 0 or is_space(chars[i - 1])):
+            return err("A comment is for sh to skip")
         else if OPERATOR_STARTS.contains(c) or c == ".":
             tokens.add(Token(c))
             i += 1
@@ -162,6 +173,10 @@ fn tokenize(line):
                 word += chars[i]
                 i += 1
             tokens.add(Token("word", word))
+        if tokens.length > counted:
+            tokens[counted].touches = began == ended
+            counted = tokens.length
+            ended = i
     return ok(tokens)
 
 # Just the kinds, for tests.
@@ -179,6 +194,12 @@ test "flags, minus and redirects":
     expect kinds(tokenize("ls -la --all")?) == ["identifier", "flag", "flag"]
     expect kinds(tokenize("5 - 3")?) == ["number", "-", "number"]
     expect kinds(tokenize("cmd 2> err.txt &> all.txt >> more")?) == ["identifier", "fd", ">", "word", "&>", "word", ">>", "identifier"]
+
+test "which tokens touch the one before":
+    fn touching(line) = map(tokenize(line)?, fn(t) = t.touches)
+    expect touching("cat my-file") == [false, false, true]
+    expect touching("a - b") == [false, false, false]
+    expect touching("say 'x'y") == [false, false, true]
 
 test "strings and mistakes":
     expect tokenize("echo \"a \\\"b\\\"\" 'c d'")? == [Token("identifier", "echo"), Token("string", "a \"b\"", "\""), Token("string", "c d", "'")]

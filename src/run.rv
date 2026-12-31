@@ -1,8 +1,7 @@
 # Running a parsed line: variables, arithmetic with units, blocks,
 # commands, pipelines and redirects.
 #
-# TruShell's own engine only parses most of these today (it prints the
-# tree); this runs them, as its README describes.
+# (TruShell's first engine, in Rust, only parsed most of these.)
 
 use files
 use math
@@ -303,9 +302,7 @@ fn builtin(s, words):
 
 # ---- job control: programs in the background (a line ending in `&`),
 # programs stopped with Ctrl-Z, and the `jobs`, `fg` and `bg` builtins.
-# TruShell's README lists job control. Its code passes Ctrl-Z on to the
-# program in front, but doesn't keep stopped programs as jobs yet; this
-# does what bash does.
+# They do what they do in bash.
 # Run commands joined by pipes: in front, or in the background when the
 # line ended in `&`.
 fn run_programs(s, commands, options):

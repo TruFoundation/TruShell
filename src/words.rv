@@ -1,6 +1,7 @@
 # Splitting a line into words the way sh does for a simple command:
 # spaces separate words, quotes keep spaces in, and a backslash keeps the
-# next character as it is. The same as split_posix_words in TruShell.
+# next character as it is. In double quotes it does that only before
+# \ " $ and `, so "%s\n" keeps its backslash.
 
 fn split(line):
     var words = []
@@ -10,6 +11,8 @@ fn split(line):
     var escaped = false
     for c in line:
         if escaped:
+            if quote == "\"" and not "\\\"$`".contains(c):
+                current += "\\"
             current += c
             escaped = false
         else if quote == "\"":
@@ -44,5 +47,6 @@ fn split(line):
 test "quotes keep spaces in a word":
     expect split("printf '%s|%s\\n' 'a b' c") == ["printf", "%s|%s\\n", "a b", "c"]
     expect split("echo \"say \\\"hi\\\"\"  done") == ["echo", "say \"hi\"", "done"]
+    expect split("printf \"%s\\n\" a-b") == ["printf", "%s\\n", "a-b"]
     expect split("a\\ b c") == ["a b", "c"]
     expect split("   ") == []

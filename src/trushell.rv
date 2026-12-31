@@ -1,10 +1,9 @@
 # TruShell, written in Rove: a shell with a small typed language, units
 # like 1mb and 500ms, pipes and redirects.
 #
-#   rove run trushell.rv        start it (or build it: rove build trushell.rv)
+#   rove run src/trushell.rv        start it (or build it: rove build src/trushell.rv)
 #
-# The same shell as the Rust one in ../src, with a side for agents; see
-# README.md for what works and what differs.
+# See README.md for what works, and docs/NOTES.md for why it is as it is.
 
 use system
 use commands
@@ -18,7 +17,13 @@ use sh
 use terminal
 use words
 
+# Did the shell itself complain about the last line?
+var complained = false
+
 fn main():
+    let words = system.args()
+    if words.length > 0 and words[0] == "-c":
+        system.exit(run_text(words))
     let code = commands.handle(system.args())
     if code != nothing:
         system.exit(code)
@@ -31,7 +36,7 @@ fn main():
     let interactive = system.is_terminal()
     var going = true
     var warned = false
-    # Lines typed before, kept in ~/.trushell_history, as TruShell does.
+    # Lines typed before, kept in ~/.trushell_history.
     var history_file = nothing
     if system.env("HOME") != nothing:
         history_file = "{system.env("HOME")}/.trushell_history"
@@ -53,7 +58,7 @@ fn main():
         else:
             line = input(prompt).trim()
             ended = line == "" and system.input_ended()
-        if line == "exit" or ended:
+        if ended or exit_code(line, 0) != nothing:
             # Like bash: with jobs stopped, say so once before leaving.
             if run.stopped_count(session) > 0 and not warned and not ended:
                 print("There are stopped jobs.")
@@ -61,13 +66,44 @@ fn main():
             else:
                 if ended and interactive:
                     print("")
-                if line == "exit":
+                if not ended:
                     print("Goodbye!")
                 run.end_stopped(session)
+                if not ended and line != "exit":
+                    system.exit(exit_code(line, 0))
                 going = false
         else if line != "":
             warned = false
             run_line(session, line)
+
+# What `exit` or `exit 3` says the shell should end with; nothing if the
+# line isn't one.
+fn exit_code(line, default):
+    if line == "exit":
+        return default
+    if line.matches("exit +[0-9]+"):
+        return number(line.slice(4).trim()) % 256
+    return nothing
+
+# trushell -c 'LINE': run it and nothing else, for scripts. No startup
+# files, no greeting. Gives back the exit code.
+fn run_text(words):
+    if words.length != 2:
+        print("trushell: -c needs one line, in quotes: trushell -c 'ls -l'") <to: errors>
+        return 2
+    var session = run.new_session()
+    for typed in words[1].lines():
+        let line = typed.trim()
+        let leave = exit_code(line, session.last_code)
+        if leave != nothing:
+            return leave
+        if line != "":
+            session.last_code = 0
+            complained = false
+            run_line(session, line)
+            if complained and session.last_code == 0:
+                session.last_code = 1
+    return session.last_code
 
 fn import_startup_files():
     let home = system.env("HOME")
@@ -101,9 +137,13 @@ fn run_line(session, typed):
                         print(run.show(value))
                 err(why) => complain(why)
         err(_) =>
-            # Like TruShell: a line that isn't a TruShell expression runs
-            # as an external command (its TS-005 plans to make this explicit).
-            run_words(session, first)
+            # A line that isn't a TruShell expression is a plain command
+            # (TS-005 plans to make this explicit). With a name to fill in,
+            # a pipe, a redirect or a comment in it, bash reads it.
+            if line.find_all("[$`|<>()*#\{]").length > 0:
+                run_in_bash(session, line)
+            else:
+                run_words(session, first)
 
 # A line in bash's language. Names made with `let` are there as variables,
 # and the folder and environment it leaves behind are the shell's own.
@@ -128,11 +168,13 @@ fn run_words(session, ws):
             err(why) => complain(why)
         return nothing
     if run.find_program(ws[0]) == nothing:
+        session.last_code = 127
         complain("command not found: {ws[0]}")
         return nothing
     run.run_programs(session, [ws], {})
 
 fn complain(why):
+    complained = true
     print("trushell: {why}") <to: errors>
 
 fn plugin_command(ws):
