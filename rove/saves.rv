@@ -1,0 +1,225 @@
+# Saving a folder's files before and after each run, so the shell can say
+# which files a command changed, and put them back.
+#
+# git does the storing, in a place of its own (~/.trushell/saves): the
+# folder's own .git is never read or changed. Files that .gitignore leaves
+# out aren't saved, and neither are files over 20 MB.
+
+use files
+use system
+
+# The most seconds one save may take before the folder counts as too big.
+let PATIENCE = 10
+
+type Change:
+    how: new | edited | deleted
+    path: text
+
+# The folder to save for a run in `folder`: the top of its git repository,
+# or the folder itself. nothing where saving everything makes no sense.
+fn root_of(folder, home):
+    var root = folder
+    var at = folder
+    var going = true
+    while going:
+        if files.exists("{at}/.git"):
+            root = at
+            going = false
+        else:
+            let slash = last_slash(at)
+            if slash <= 0:
+                going = false
+            else:
+                at = at.slice(0, slash)
+    let user_home = system.env("HOME")
+    if user_home != nothing and ("{user_home}/").starts_with("{root}/"):
+        return nothing
+    if ["/", "", "/tmp", "/var", "/usr", "/etc", "/opt", "/home", "/Users", "/private/tmp"].contains(root):
+        return nothing
+    if ("{home}/").starts_with("{root}/") or ("{root}/").starts_with("{home}/"):
+        return nothing
+    return root
+
+fn last_slash(path):
+    var i = path.length - 1
+    while i >= 0 and path[i] != "/":
+        i -= 1
+    return i
+
+fn store_of(root, home):
+    var name = root.replace("%", "%25").replace("/", "%")
+    if name.length > 200:
+        name = name.slice(name.length - 200)
+    return "{home}/saves/{name}"
+
+fn git(root, store, words, more = {}):
+    var env = {
+        "GIT_DIR": store, "GIT_WORK_TREE": root, "GIT_INDEX_FILE": "{store}/index",
+        "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_LITERAL_PATHSPECS": "1",
+        "GIT_OBJECT_DIRECTORY": nothing, "GIT_ALTERNATE_OBJECT_DIRECTORIES": nothing,
+        "GIT_COMMON_DIR": nothing, "GIT_NAMESPACE": nothing, "GIT_PREFIX": nothing, "GIT_CONFIG_COUNT": nothing,
+        "GIT_OPTIONAL_LOCKS": "1", "LC_ALL": "C",
+    }
+    return system.run(["git"] + words, {"folder": root, "env": env, "seconds": PATIENCE} + more)
+
+# Save the folder now, and give back the save's name; err(why) if it can't be.
+fn save(root, home):
+    let store = store_of(root, home)
+    if files.exists("{store}/off"):
+        return err(files.read("{store}/off").trim())
+    if not files.exists("{store}/HEAD"):
+        make_store(root, store)?
+    var tries = 0
+    while true:
+        let added = git(root, store, ["add", "-A", "--ignore-errors", "."])
+        if added["timed_out"]:
+            # A stopped git leaves its lock behind.
+            if files.exists("{store}/index.lock"):
+                files.delete("{store}/index.lock")
+            let why = "{root} has too many files to save quickly, so changes there aren't tracked"
+            files.write("{store}/off", why + "\n")
+            return err(why)
+        if added["errors"].contains("index.lock") and tries < 40:
+            # Another run is saving the same folder: wait for it.
+            tries += 1
+            system.run(["sleep", "0.05"], {})
+        else if added["errors"].contains("index.lock"):
+            return err("another save of {root} didn't finish (its lock is {store}/index.lock)")
+        else:
+            # Files git can't read are left out; the rest are saved.
+            let tree = git(root, store, ["write-tree"])
+            if tree["code"] != 0:
+                return err("couldn't save {root}: {tree["errors"].trim()}")
+            return ok(tree["output"].trim())
+
+fn make_store(root, store):
+    files.make_folder(store)
+    let made = git(root, store, ["init", "-q"], {"env": {
+        "GIT_DIR": store, "GIT_WORK_TREE": nothing, "GIT_INDEX_FILE": nothing, "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CONFIG_NOSYSTEM": "1", "GIT_TEMPLATE_DIR": "",
+    }})
+    if made["code"] == nothing or made["code"] != 0:
+        return err("undo needs the git program: {made["errors"].trim()}")
+    files.make_folder("{store}/info")
+    # Exactly the bytes on the disk: no line ending changes, no filters.
+    files.write("{store}/info/attributes", "* -text -filter -ident -working-tree-encoding\n")
+    git(root, store, ["config", "core.bare", "false"])
+    git(root, store, ["config", "gc.auto", "0"])
+    # Big files would fill the disk with copies.
+    let big = system.run(["find", ".", "-name", ".git", "-prune", "-o", "-type", "f", "-size", "+40960", "-print"], {"folder": root, "seconds": PATIENCE})
+    var leave = []
+    for path in big["output"].lines():
+        leave.add("/{escape_pattern(path.slice(2))}")
+    files.write("{store}/info/exclude", join(leave) <with: "\n"> + "\n")
+    return ok(nothing)
+
+fn escape_pattern(path):
+    var out = ""
+    for c in path:
+        if "\\*?[]!# ".contains(c):
+            out += "\\"
+        out += c
+    return out
+
+# What changed from one save to another.
+fn changes(root, home, before, after):
+    if before == after:
+        return []
+    let r = git(root, store_of(root, home), ["diff-tree", "-r", "-z", "--no-renames", "--name-status", before, after])
+    let parts = r["output"].split("\u{0}")
+    var out = []
+    var i = 0
+    while i + 1 < parts.length:
+        let path = parts[i + 1]
+        if parts[i] == "A":
+            out.add(Change("new", path))
+        else if parts[i] == "D":
+            out.add(Change("deleted", path))
+        else:
+            out.add(Change("edited", path))
+        i += 2
+    return out
+
+# Put back the files a run changed, from save `before`. Refuses if any of
+# them changed again since `after`, and then changes nothing.
+fn put_back(root, home, before, after):
+    let mine = changes(root, home, before, after)
+    if mine.length == 0:
+        return err("that run changed no saved files")
+    let now = save(root, home)?
+    var since = {}
+    for c in changes(root, home, after, now):
+        since[c.path] = true
+    let again = filter(map(mine, fn(c) = c.path), fn(p) = since.contains(p))
+    if again.length > 0:
+        return err("changed again since that run, so nothing was put back: {join(take(again, 8))}. Undo the later run first")
+    let store = store_of(root, home)
+    let restore = filter(mine, fn(c) = c.how != "new")
+    if restore.length > 0:
+        let list = join(map(restore, fn(c) = c.path)) <with: "\u{0}">
+        let r = git(root, store, ["checkout", "-q", before, "--pathspec-from-file=-", "--pathspec-file-nul"], {"input": list})
+        if r["code"] == nothing or r["code"] != 0:
+            return err("couldn't put the files back: {r["errors"].trim()}")
+    for c in mine:
+        if c.how == "new":
+            files.delete("{root}/{c.path}")
+    return ok(mine)
+
+# How the changes read: "edited a.py; new b.py, c.py; deleted d".
+fn said(list):
+    var parts = []
+    for how in ["edited", "new", "deleted"]:
+        let paths = map(filter(list, fn(c) = c.how == how), fn(c) = c.path)
+        if paths.length > 8:
+            parts.add("{how} {join(take(paths, 6))} and {paths.length - 6} more")
+        else if paths.length > 0:
+            parts.add("{how} {join(paths)}")
+    return join(parts) <with: "; ">
+
+# The same, for putting them back.
+fn said_back(list):
+    var parts = []
+    for pair in [["edited", "put back"], ["deleted", "brought back"], ["new", "removed"]]:
+        let paths = map(filter(list, fn(c) = c.how == pair[0]), fn(c) = c.path)
+        if paths.length > 0:
+            let more = if paths.length > 8: " and {paths.length - 8} more" else: ""
+            parts.add("{pair[1]} {join(take(paths, 8))}{more}")
+    return join(parts) <with: "; ">
+
+# ---- tests
+
+test "what a command changed, and putting it back":
+    let home = files.temp_folder()
+    let root = files.full_path(files.temp_folder())
+    files.write("{root}/a b.txt", "one\r\n")
+    files.write("{root}/gone.txt", "bye")
+    files.write("{root}/.gitignore", "skip\n")
+    files.write("{root}/skip", "1")
+    let before = save(root, home)?
+    files.write("{root}/a b.txt", "two\n")
+    files.delete("{root}/gone.txt")
+    files.write("{root}/new [1].txt", "hi")
+    files.write("{root}/skip", "2")
+    let after = save(root, home)?
+    let list = changes(root, home, before, after)
+    expect said(list) == "edited a b.txt; new new [1].txt; deleted gone.txt"
+    expect put_back(root, home, before, after)?.length == 3
+    expect files.read("{root}/a b.txt") == "one\r\n"
+    expect files.read("{root}/gone.txt") == "bye"
+    expect not files.exists("{root}/new [1].txt")
+    expect files.read("{root}/skip") == "2"
+
+test "files changed again later are left alone":
+    let home = files.temp_folder()
+    let root = files.full_path(files.temp_folder())
+    files.write("{root}/a", "1")
+    let before = save(root, home)?
+    files.write("{root}/a", "2")
+    let after = save(root, home)?
+    files.write("{root}/a", "3")
+    expect put_back(root, home, before, after) == err("changed again since that run, so nothing was put back: a. Undo the later run first")
+    expect files.read("{root}/a") == "3"
+
+test "folders that are too much to save":
+    expect root_of("/", "/x/.trushell") == nothing
+    expect root_of(system.env("HOME"), "/x/.trushell") == nothing

@@ -1,0 +1,88 @@
+# Lines that need more than TruShell's own language: `a && b`, `*.txt`,
+# `$(date)`, `for`, `export`. bash runs those, in the shell's own folder
+# and environment, and what it changes there is kept.
+
+use files
+use system
+
+let SH_WORDS = ["for", "while", "until", "if", "case", "function", "export", "unset", "source", ".", "[", "[[", "test", "set", "eval", "exec", "read", "ulimit", "umask", "pushd", "popd", "alias", "trap", "time", "!"]
+
+# Is this a line for bash? Lines that start like TruShell's own language
+# (let, a $name, a number, a block) never are.
+fn needed(line):
+    let words = line.words()
+    if words.length == 0:
+        return false
+    let first = words[0]
+    if first == "let" or first.find_all("^[$0-9\{(\"']").length > 0:
+        return false
+    if SH_WORDS.contains(first) or first.find_all("^[A-Za-z_][A-Za-z0-9_]*=").length > 0:
+        return true
+    var quote = ""
+    var i = 0
+    while i < line.length:
+        let c = line[i]
+        let next = if i + 1 < line.length: line[i + 1] else: ""
+        if c == "\\" and quote != "'":
+            i += 1
+        else if quote == "'":
+            if c == "'":
+                quote = ""
+        else if (c == "$" and next == "(") or c == "`" or (c == "$" and next == "\{"):
+            return true
+        else if quote == "\"":
+            if c == "\"":
+                quote = ""
+        else if c == "'" or c == "\"":
+            quote = c
+        else if c == "*" or c == "?" or c == "[" or c == ";":
+            # $? is TruShell's own.
+            if not (c == "?" and i > 0 and line[i - 1] == "$"):
+                return true
+        else if (c == "&" and next == "&") or (c == "|" and next == "|") or (c == ">" and next == "&"):
+            return true
+        else if c == "\{" and next == " ":
+            return false        # a TruShell block
+        i += 1
+    return false
+
+# The command that runs a line in bash and then writes down, in the file
+# `left`, the folder and environment it left behind.
+fn command(line, left):
+    let script = "eval \"$1\"; __ts=$?; \{ pwd; env -0; \} > \"$2\"; exit $__ts"
+    return ["bash", "-c", script, "trushell", line, left]
+
+# Take over the folder and environment that a line left behind.
+fn take_over(left, but_not = []):
+    if not files.exists(left):
+        return nothing
+    let words = files.read(left)
+    files.delete(left)
+    let parts = words.split("\n")
+    if parts.length < 2:
+        return nothing
+    if parts[0] != system.folder() and files.is_folder(parts[0]):
+        system.change_folder(parts[0])
+    let rest = words.slice(parts[0].length + 1)
+    for pair in rest.split("\u{0}"):
+        let at = pair.split("=")[0]
+        if at != "" and not ["_", "SHLVL", "PWD", "OLDPWD"].contains(at) and not at.contains("%") and not but_not.contains(at):
+            let value = pair.slice(at.length + 1)
+            if system.env(at) != value:
+                system.set_env(at, value)
+
+test "which lines are for bash":
+    for line in ["make && make test", "ls *.txt", "echo $(date)", "export A=1", "for i in 1 2; do echo $i; done", "cd src; ls", "make 2>&1", "A=1 env", "false || true"]:
+        expect needed(line)
+    for line in ["ls -la", "echo \"a && b\"", "echo 'x*'", "let a = 5 * 3", "$a * 2", "5 * 3", "echo $?", "cat a | grep b > c", "filter \{ $it.size > 1mb \}", "\{ let a = 1; $a \}"]:
+        expect not needed(line)
+
+test "what a line leaves behind is kept":
+    let start = system.folder()
+    let place = files.full_path(files.temp_folder())
+    let left = "{files.temp_folder()}/left"
+    system.run(command("cd {place}; export TS_TRY='a=b\nc'", left), {})
+    take_over(left)
+    expect system.folder() == place
+    expect system.env("TS_TRY") == "a=b\nc"
+    system.change_folder(start)

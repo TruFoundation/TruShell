@@ -1,0 +1,721 @@
+# Running small WebAssembly modules written as text (.wat).
+#
+# Enough of WebAssembly for plugins: one memory, functions with i32
+# values, imports the host provides, exports, data segments, and the
+# common instructions, including blocks, loops and ifs. Each run has a
+# step limit, so a plugin that never stops is stopped.
+
+use math
+
+let PAGE = 65536
+let STEP_LIMIT = 10000000
+
+# ---- reading the text
+
+type Atom:
+    text: text
+    quoted: bool = false
+
+# The text as nested lists of atoms: (module (func ...)) is a list.
+fn read(source):
+    var items = []
+    var stack = []
+    var i = 0
+    let n = source.length
+    while i < n:
+        let c = source[i]
+        if c == "(" and i + 1 < n and source[i + 1] == ";":
+            # a block comment (; ... ;)
+            var depth = 1
+            i += 2
+            while i < n and depth > 0:
+                if source[i] == "(" and i + 1 < n and source[i + 1] == ";":
+                    depth += 1
+                    i += 2
+                else if source[i] == ";" and i + 1 < n and source[i + 1] == ")":
+                    depth -= 1
+                    i += 2
+                else:
+                    i += 1
+        else if c == ";" and i + 1 < n and source[i + 1] == ";":
+            while i < n and source[i] != "\n":
+                i += 1
+        else if c == "(":
+            stack.add(items)
+            items = []
+            i += 1
+        else if c == ")":
+            if stack.length == 0:
+                return err("a ) without its (")
+            let done = items
+            items = stack.pop()
+            items.add(done)
+            i += 1
+        else if c == " " or c == "\n" or c == "\t" or c == "\r":
+            i += 1
+        else if c == "\"":
+            var bytes = []
+            i += 1
+            while i < n and source[i] != "\"":
+                if source[i] == "\\" and i + 1 < n:
+                    let e = source[i + 1]
+                    if e == "n":
+                        bytes.add(10)
+                        i += 2
+                    else if e == "t":
+                        bytes.add(9)
+                        i += 2
+                    else if e == "\\" or e == "\"" or e == "'":
+                        bytes.add(e.code())
+                        i += 2
+                    else:
+                        bytes.add(hex(source.slice(i + 1, i + 3)))
+                        i += 3
+                else:
+                    bytes = bytes + utf8(source[i])
+                    i += 1
+            if i >= n:
+                return err("a text without its closing quote")
+            i += 1
+            items.add(Atom(text_of_bytes(bytes), true))
+        else:
+            var word = ""
+            while i < n and not " \n\t\r()".contains(source[i]):
+                word += source[i]
+                i += 1
+            items.add(Atom(word))
+    if stack.length > 0:
+        return err("a ( without its )")
+    return ok(items)
+
+fn hex(two):
+    var value = 0
+    for c in two.lower():
+        value = value * 16 + "0123456789abcdef".find(c)
+    return value
+
+# ---- bytes and text
+
+# A character's bytes in UTF-8.
+fn utf8(c):
+    let n = c.code()
+    if n < 128:
+        return [n]
+    if n < 2048:
+        return [192 + math.floor(n / 64), 128 + n % 64]
+    if n < 65536:
+        return [224 + math.floor(n / 4096), 128 + math.floor(n / 64) % 64, 128 + n % 64]
+    return [240 + math.floor(n / 262144), 128 + math.floor(n / 4096) % 64, 128 + math.floor(n / 64) % 64, 128 + n % 64]
+
+fn bytes_of(t):
+    var out = []
+    for c in t:
+        out = out + utf8(c)
+    return out
+
+# Text from UTF-8 bytes (bytes that don't make a character become �).
+fn text_of_bytes(bytes):
+    var out = ""
+    var i = 0
+    while i < bytes.length:
+        let b = bytes[i]
+        var size = 1
+        var value = b
+        if b >= 240:
+            size = 4
+            value = b - 240
+        else if b >= 224:
+            size = 3
+            value = b - 224
+        else if b >= 192:
+            size = 2
+            value = b - 192
+        else if b >= 128:
+            size = 0
+        if size == 0 or i + size > bytes.length:
+            out += "�"
+            i += 1
+        else:
+            for k in 1...size - 1:
+                value = value * 64 + bytes[i + k] % 64
+            out += character(value)
+            i += size
+    return out
+
+# ---- the module
+
+type Function:
+    name: text                # $name, or ""
+    params: number
+    results: number
+    local_names: dict = {}    # $name to position, params first
+    locals: number = 0        # how many locals besides the params
+    code: list = []           # flat instructions
+    host: text = ""           # for an import: "module.name"
+
+type Instruction:
+    op: text
+    value = nothing           # its immediate, like a local or a number
+    jump: number = 0          # for block, loop, if, else: where its end is
+    other: number = -1        # for if: where its else is
+
+type Module:
+    functions: list = []
+    exports: dict = {}        # name to function position
+    memory_pages: number = 0
+    has_memory: bool = false
+    memory_exported: bool = false
+    data: list = []           # [offset, bytes]
+
+# The module a .wat text describes, or err(why).
+fn parse(source):
+    let items = read(source)?
+    if items.length != 1 or kind(items[0]) != "list" or head(items[0]) != "module":
+        return err("expected one (module ...)")
+    var m = Module()
+    let fields = items[0].slice(1, items[0].length)
+    # Imports come first in the function numbers, wherever they're written.
+    for f in fields:
+        if head(f) == "import" or (head(f) == "func" and import_of(f) != nothing):
+            m.functions.add(imported_function(f)?)
+    for f in fields:
+        let what = head(f)
+        if what == "func" and import_of(f) == nothing:
+            m.functions.add(defined_function(f)?)
+            let exported = export_of(f)
+            if exported != nothing:
+                m.exports[exported] = m.functions.length - 1
+        else if what == "memory":
+            m.has_memory = true
+            if export_of(f) == "memory":
+                m.memory_exported = true
+            for part in f.slice(1, f.length):
+                if kind(part) == "Atom" and part.text.matches("[0-9]+"):
+                    m.memory_pages = number(part.text)
+                    return_if_big(m.memory_pages)?
+        else if what == "data":
+            m.data.add(data_segment(f)?)
+    for f in fields:
+        if head(f) == "export":
+            let name = f[1].text
+            let target = f[2]
+            if head(target) == "func":
+                m.exports[name] = function_index(m, target[1].text)?
+            else if head(target) == "memory" and name == "memory":
+                m.memory_exported = true
+    return ok(m)
+
+fn return_if_big(pages):
+    if pages > 16:
+        return err("plugins may use at most 16 pages of memory (1 MB)")
+    return ok(nothing)
+
+fn head(item):
+    if kind(item) == "list" and item.length > 0 and kind(item[0]) == "Atom":
+        return item[0].text
+    return ""
+
+fn import_of(f):
+    for part in f:
+        if head(part) == "import":
+            return part
+    return nothing
+
+fn export_of(f):
+    for part in f:
+        if head(part) == "export":
+            return part[1].text
+    return nothing
+
+fn id_of(f):
+    if f.length > 1 and kind(f[1]) == "Atom" and f[1].text.starts_with("$"):
+        return f[1].text
+    return ""
+
+fn signature(parts):
+    var params = 0
+    var results = 0
+    var names = {}
+    for part in parts:
+        if head(part) == "param":
+            let rest = part.slice(1, part.length)
+            if rest.length == 2 and rest[0].text.starts_with("$"):
+                names[rest[0].text] = params
+                params += 1
+            else:
+                params += rest.length
+        else if head(part) == "result":
+            results += part.length - 1
+    return [params, results, names]
+
+# (func (import "env" "host_log") (param i32 i32)), or
+# (import "env" "host_log" (func $log (param i32 i32))).
+fn imported_function(f):
+    if head(f) == "import":
+        let inner = f[3]
+        let sig = signature(inner)
+        return ok(Function(id_of(inner), sig[0], sig[1], host: "{f[1].text}.{f[2].text}"))
+    let imp = import_of(f)
+    var sig = signature(f)
+    return ok(Function(id_of(f), sig[0], sig[1], host: "{imp[1].text}.{imp[2].text}"))
+
+fn defined_function(f):
+    var sig = signature(f)
+    var fun = Function(id_of(f), sig[0], sig[1], sig[2])
+    var body = []
+    for part in f.slice(1, f.length):
+        if kind(part) == "Atom":
+            if not part.text.starts_with("$"):
+                body.add(part)
+        else if head(part) == "local":
+            let rest = part.slice(1, part.length)
+            if rest.length == 2 and rest[0].text.starts_with("$"):
+                fun.local_names[rest[0].text] = fun.params + fun.locals
+                fun.locals += 1
+            else:
+                fun.locals += rest.length
+        else if not ["param", "result", "export", "type"].contains(head(part)):
+            body.add(part)
+    var code = []
+    flatten(body, code)?
+    fun.code = link_blocks(code)?
+    return ok(fun)
+
+let WITH_VALUE = ["local.get", "local.set", "local.tee", "i32.const", "call", "br", "br_if"]
+
+# Instructions in order, with folded ones like (call 0 (local.get $p))
+# turned into the plain order: their parts first, then the instruction.
+fn flatten(items, code):
+    var i = 0
+    while i < items.length:
+        let item = items[i]
+        if kind(item) == "Atom":
+            var ins = Instruction(item.text)
+            if WITH_VALUE.contains(item.text):
+                i += 1
+                if i >= items.length:
+                    return err("{item.text} needs a value after it")
+                ins.value = items[i].text
+            else if item.text.starts_with("i32.load") or item.text.starts_with("i32.store"):
+                while i + 1 < items.length and kind(items[i + 1]) == "Atom" and (items[i + 1].text.starts_with("offset=") or items[i + 1].text.starts_with("align=")):
+                    i += 1
+                    if items[i].text.starts_with("offset="):
+                        ins.value = number(items[i].text.slice(7, items[i].text.length))
+            else if (item.text == "block" or item.text == "loop" or item.text == "if") and i + 1 < items.length and kind(items[i + 1]) == "Atom" and items[i + 1].text.starts_with("$"):
+                i += 1
+                ins.value = items[i].text
+            code.add(ins)
+        else:
+            folded(item, code)?
+        i += 1
+    return ok(nothing)
+
+fn folded(item, code):
+    let op = head(item)
+    var rest = item.slice(1, item.length)
+    var label = nothing
+    if rest.length > 0 and kind(rest[0]) == "Atom" and rest[0].text.starts_with("$"):
+        label = rest[0].text
+    if op == "block" or op == "loop":
+        if label != nothing:
+            rest = rest.slice(1, rest.length)
+        code.add(Instruction(op, label))
+        flatten(without_result(rest), code)?
+        code.add(Instruction("end"))
+        return ok(nothing)
+    if op == "if":
+        if label != nothing:
+            rest = rest.slice(1, rest.length)
+        var conditions = []
+        var then_part = []
+        var else_part = nothing
+        for part in without_result(rest):
+            if head(part) == "then":
+                then_part = part.slice(1, part.length)
+            else if head(part) == "else":
+                else_part = part.slice(1, part.length)
+            else:
+                conditions.add(part)
+        flatten(conditions, code)?
+        code.add(Instruction("if", label))
+        flatten(then_part, code)?
+        if else_part != nothing:
+            code.add(Instruction("else"))
+            flatten(else_part, code)?
+        code.add(Instruction("end"))
+        return ok(nothing)
+    # (op immediate? (arg) (arg) ...): the args first, then the op.
+    var immediates = []
+    var args = []
+    for part in rest:
+        if kind(part) == "Atom":
+            immediates.add(part)
+        else:
+            args.add(part)
+    flatten(args, code)?
+    flatten([Atom(op)] + immediates, code)?
+    return ok(nothing)
+
+fn without_result(parts) = filter(parts, fn(p) = head(p) != "result")
+
+# Where each block, loop and if ends, and where an if's else is.
+fn link_blocks(code):
+    var open = []
+    for i in 0...code.length - 1:
+        let op = code[i].op
+        if op == "block" or op == "loop" or op == "if":
+            open.add(i)
+        else if op == "else":
+            if open.length == 0:
+                return err("an else outside an if")
+            code[open[open.length - 1]].other = i
+        else if (op == "br" or op == "br_if") and "{code[i].value}".starts_with("$"):
+            code[i].value = "{label_depth(code, open, code[i].value)?}"
+        else if op == "end":
+            if open.length == 0:
+                return err("an end without its block")
+            let start = open.pop()
+            code[start].jump = i
+            if code[start].other >= 0:
+                code[code[start].other].jump = i
+    if open.length > 0:
+        return err("a block without its end")
+    return ok(code)
+
+# How many blocks out a branch to this label goes: 0 is the nearest.
+fn label_depth(code, open, label):
+    var depth = 0
+    var k = open.length - 1
+    while k >= 0:
+        if code[open[k]].value == label:
+            return ok(depth)
+        depth += 1
+        k -= 1
+    return err("there's no block called {label}")
+
+fn data_segment(f):
+    var offset = 0
+    var bytes = []
+    for part in f.slice(1, f.length):
+        if head(part) == "i32.const":
+            offset = number(part[1].text)
+        else if head(part) == "offset" and head(part[1]) == "i32.const":
+            offset = number(part[1][1].text)
+        else if kind(part) == "Atom" and part.quoted:
+            bytes = bytes + bytes_of(part.text)
+    return ok([offset, bytes])
+
+fn function_index(m, name):
+    if name.matches("[0-9]+"):
+        let i = number(name)
+        if i >= m.functions.length:
+            return err("there's no function {i}")
+        return ok(i)
+    for i in 0...m.functions.length - 1:
+        if m.functions[i].name == name:
+            return ok(i)
+    return err("there's no function called {name}")
+
+# ---- running
+
+# A module ready to run: its memory, and the host's functions.
+type Instance:
+    module: Module
+    memory: list
+    host: dict               # "module.name" to a function(instance, args)
+    steps: number = 0
+
+# Make a module ready, linking its imports to the host's functions, or
+# say which import the host doesn't give it.
+fn instantiate(m, host):
+    for f in m.functions:
+        if f.host != "" and not host.contains(f.host):
+            return err("unknown import: `{f.host.replace(".", "::")}` has not been defined")
+    var memory = []
+    for i in 1...m.memory_pages * PAGE:
+        memory.add(0)
+    var inst = Instance(m, memory, host)
+    for segment in m.data:
+        write_bytes(inst, segment[0], segment[1])?
+    return ok(inst)
+
+fn read_bytes(inst, at, count):
+    if at < 0 or count < 0 or at + count > inst.memory.length:
+        return err("out of bounds memory access")
+    return ok(inst.memory.slice(at, at + count))
+
+fn write_bytes(inst, at, bytes):
+    if at < 0 or at + bytes.length > inst.memory.length:
+        return err("out of bounds memory access")
+    for i in 0...bytes.length - 1:
+        inst.memory[at + i] = bytes[i]
+    return ok(nothing)
+
+# Call an exported function with whole numbers; gives back its results.
+fn call_export(inst, name, args):
+    if not inst.module.exports.contains(name):
+        return err("Plugin module missing required export: {name}")
+    inst.steps = 0
+    return call(inst, inst.module.exports[name], args)
+
+let TWO_32 = 4294967296
+let TWO_31 = 2147483648
+
+# A whole number as a signed 32-bit one, wrapping like WebAssembly.
+fn wrap(x):
+    var v = x % TWO_32
+    if v < 0:
+        v += TWO_32
+    if v >= TWO_31:
+        v -= TWO_32
+    return v
+
+fn unsigned(x):
+    let v = wrap(x)
+    if v < 0:
+        return v + TWO_32
+    return v
+
+fn bits(op, a, b):
+    var x = unsigned(a)
+    var y = unsigned(b)
+    var out = 0
+    var place = 1
+    for i in 1...32:
+        let p = x % 2
+        let q = y % 2
+        var bit = 0
+        if op == "and" and p == 1 and q == 1:
+            bit = 1
+        else if op == "or" and (p == 1 or q == 1):
+            bit = 1
+        else if op == "xor" and p != q:
+            bit = 1
+        out += bit * place
+        place *= 2
+        x = math.floor(x / 2)
+        y = math.floor(y / 2)
+    return wrap(out)
+
+fn power_of_two(n):
+    var p = 1
+    for i in 1...n % 32:
+        p *= 2
+    return p
+
+fn call(inst, index, args):
+    let f = inst.module.functions[index]
+    if f.host != "":
+        return inst.host[f.host](inst, args)
+    var locals = args.slice(0, args.length)
+    for i in 1...f.locals:
+        locals.add(0)
+    var stack = []
+    var labels = []      # [instruction position, stack height]
+    var pc = 0
+    let code = f.code
+
+    fn local_index(value):
+        if value.matches("[0-9]+"):
+            return number(value)
+        return f.local_names[value]
+
+    # Leave the block `depth` labels out; gives the next position.
+    fn branch(depth):
+        let target = labels[labels.length - 1 - depth]
+        let start = target[0]
+        for i in 1...depth:
+            labels.pop()
+        while stack.length > target[1]:
+            stack.pop()
+        if code[start].op == "loop":
+            return start + 1
+        labels.pop()
+        return code[start].jump + 1
+
+    while pc < code.length:
+        inst.steps += 1
+        if inst.steps > STEP_LIMIT:
+            return err("the plugin ran for too long ({STEP_LIMIT} steps)")
+        let ins = code[pc]
+        let op = ins.op
+        pc += 1
+        if op == "i32.const":
+            stack.add(wrap(number(ins.value)))
+        else if op == "local.get":
+            stack.add(locals[local_index(ins.value)])
+        else if op == "local.set":
+            locals[local_index(ins.value)] = stack.pop()
+        else if op == "local.tee":
+            locals[local_index(ins.value)] = stack[stack.length - 1]
+        else if op == "call":
+            let target = function_index(inst.module, ins.value)?
+            let callee = inst.module.functions[target]
+            if stack.length < callee.params:
+                return err("call needs {callee.params} values")
+            let given = stack.slice(stack.length - callee.params, stack.length)
+            for i in 1...callee.params:
+                stack.pop()
+            let results = call(inst, target, given)?
+            stack = stack + results
+        else if op == "drop":
+            stack.pop()
+        else if op == "nop":
+            nothing
+        else if op == "unreachable":
+            return err("wasm `unreachable` instruction executed")
+        else if op == "return":
+            pc = code.length
+        else if op == "block" or op == "loop":
+            labels.add([pc - 1, stack.length])
+        else if op == "if":
+            let condition = stack.pop()
+            labels.add([pc - 1, stack.length])
+            if condition == 0:
+                if ins.other >= 0:
+                    pc = ins.other + 1
+                else:
+                    labels.pop()
+                    pc = ins.jump + 1
+        else if op == "else":
+            labels.pop()
+            pc = ins.jump + 1
+        else if op == "end":
+            if labels.length > 0:
+                labels.pop()
+        else if op == "br":
+            pc = branch(number(ins.value))
+        else if op == "br_if":
+            if stack.pop() != 0:
+                pc = branch(number(ins.value))
+        else if op.starts_with("i32.load") or op.starts_with("i32.store"):
+            memory_op(inst, ins, stack)?
+        else if op == "i32.eqz":
+            stack.add(flag(stack.pop() == 0))
+        else if op.starts_with("i32."):
+            let b = stack.pop()
+            let a = stack.pop()
+            stack.add(arithmetic(op.slice(4, op.length), a, b)?)
+        else:
+            return err("the instruction {op} isn't supported")
+    return ok(stack.slice(stack.length - f.results, stack.length))
+
+fn flag(yes):
+    if yes:
+        return 1
+    return 0
+
+fn arithmetic(op, a, b):
+    match op:
+        "add" => return ok(wrap(a + b))
+        "sub" => return ok(wrap(a - b))
+        "mul" => return ok(wrap(a * b))
+        "div_s" =>
+            if b == 0:
+                return err("integer divide by zero")
+            var q = math.floor(math.abs(a) / math.abs(b))
+            if (a < 0) != (b < 0):
+                q = 0 - q
+            return ok(wrap(q))
+        "div_u" =>
+            if b == 0:
+                return err("integer divide by zero")
+            return ok(wrap(math.floor(unsigned(a) / unsigned(b))))
+        "rem_s" =>
+            if b == 0:
+                return err("integer divide by zero")
+            return ok(wrap(a - b * (0 + truncated(a, b))))
+        "rem_u" =>
+            if b == 0:
+                return err("integer divide by zero")
+            return ok(wrap(unsigned(a) % unsigned(b)))
+        "and" => return ok(bits("and", a, b))
+        "or" => return ok(bits("or", a, b))
+        "xor" => return ok(bits("xor", a, b))
+        "shl" => return ok(wrap(unsigned(a) * power_of_two(unsigned(b))))
+        "shr_u" => return ok(wrap(math.floor(unsigned(a) / power_of_two(unsigned(b)))))
+        "shr_s" => return ok(wrap(math.floor(a / power_of_two(unsigned(b)))))
+        "eq" => return ok(flag(a == b))
+        "ne" => return ok(flag(a != b))
+        "lt_s" => return ok(flag(a < b))
+        "gt_s" => return ok(flag(a > b))
+        "le_s" => return ok(flag(a <= b))
+        "ge_s" => return ok(flag(a >= b))
+        "lt_u" => return ok(flag(unsigned(a) < unsigned(b)))
+        "gt_u" => return ok(flag(unsigned(a) > unsigned(b)))
+        "le_u" => return ok(flag(unsigned(a) <= unsigned(b)))
+        "ge_u" => return ok(flag(unsigned(a) >= unsigned(b)))
+        _ => return err("the instruction i32.{op} isn't supported")
+
+fn truncated(a, b):
+    let q = math.floor(math.abs(a) / math.abs(b))
+    if (a < 0) != (b < 0):
+        return 0 - q
+    return q
+
+fn memory_op(inst, ins, stack):
+    var offset = 0
+    if ins.value != nothing:
+        offset = ins.value
+    let op = ins.op
+    if op.starts_with("i32.store"):
+        let value = unsigned(stack.pop())
+        let at = unsigned(stack.pop()) + offset
+        var size = 4
+        if op == "i32.store8":
+            size = 1
+        else if op == "i32.store16":
+            size = 2
+        var bytes = []
+        var v = value
+        for i in 1...size:
+            bytes.add(v % 256)
+            v = math.floor(v / 256)
+        return write_bytes(inst, at, bytes)
+    let at = unsigned(stack.pop()) + offset
+    var size = 4
+    if op.starts_with("i32.load8"):
+        size = 1
+    else if op.starts_with("i32.load16"):
+        size = 2
+    let bytes = read_bytes(inst, at, size)?
+    var value = 0
+    for i in 0...size - 1:
+        value += bytes[i] * power_of_two(8 * i)
+    if op.ends_with("_s") and value >= power_of_two(8 * size - 1):
+        value -= power_of_two(8 * size)
+    stack.add(wrap(value))
+    return ok(nothing)
+
+# ---- tests
+
+let ADDER = "(module (func $add (export \"add\") (param $a i32) (param $b i32) (result i32) (i32.add (local.get $a) (local.get $b))))"
+
+test "adds, and wraps like i32":
+    var inst = instantiate(parse(ADDER)?, {})?
+    expect call_export(inst, "add", [2, 3])? == [5]
+    expect call_export(inst, "add", [2147483647, 1])? == [-2147483648]
+
+test "loops, ifs and memory":
+    let source = "(module (memory 1) (data (i32.const 8) \"abc\") (func (export \"sum_to\") (param $n i32) (result i32) (local $total i32) (block $done (loop $again (br_if $done (i32.eqz (local.get $n))) (local.set $total (i32.add (local.get $total) (local.get $n))) (local.set $n (i32.sub (local.get $n) (i32.const 1))) (br $again))) (local.get $total)) (func (export \"pick\") (param $x i32) (result i32) (if (result i32) (i32.gt_s (local.get $x) (i32.const 10)) (then (i32.const 1)) (else (i32.load8_u (i32.const 9))))))"
+    let m = parse(source)?
+    var inst = instantiate(m, {})?
+    expect call_export(inst, "sum_to", [100])? == [5050]
+    expect call_export(inst, "pick", [50])? == [1]
+    expect call_export(inst, "pick", [5])? == ["b".code()]
+
+test "a host function, and a missing one":
+    let source = "(module (memory 1) (func (import \"env\" \"twice\") (param i32) (result i32)) (func (export \"run\") (result i32) (call 0 (i32.const 21))))"
+    let m = parse(source)?
+    var inst = instantiate(m, {"env.twice": fn(i, args) = ok([args[0] * 2])})?
+    expect call_export(inst, "run", [])? == [42]
+    expect instantiate(m, {}) == err("unknown import: `env::twice` has not been defined")
+
+test "a plugin that never stops is stopped":
+    let m = parse("(module (func (export \"spin\") (loop $l (br $l))))")?
+    var inst = instantiate(m, {})?
+    expect call_export(inst, "spin", []) == err("the plugin ran for too long (10000000 steps)")
+
+test "text and bytes":
+    expect bytes_of("aé😀") == [97, 195, 169, 240, 159, 152, 128]
+    expect text_of_bytes(bytes_of("aé😀")) == "aé😀"

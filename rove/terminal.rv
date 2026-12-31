@@ -1,0 +1,174 @@
+# A small terminal emulator: feed it what a program prints, including
+# the escape codes that move the cursor and clear the screen, and read
+# back what the screen shows.
+#
+# The same behaviour as TruShell's src/terminal.rs (which uses the vte
+# crate to read escape codes; here they are read by hand).
+
+use cli
+use math
+
+type Screen:
+    width: number
+    height: number
+    rows: list = []
+    row: number = 0
+    col: number = 0
+    pending: text = ""   # an escape code that hasn't ended yet
+
+let ESCAPE = character(27)
+
+fn new_screen(height, width):
+    var s = Screen(max([width, 1]), max([height, 1]))
+    for i in 1...s.height:
+        s.rows.add(blank_row(s.width))
+    return s
+
+fn blank_row(width):
+    var row = []
+    for i in 1...width:
+        row.add(" ")
+    return row
+
+# What the screen shows, one text per row, without spaces at the ends.
+fn lines(s) = map(s.rows, fn(row) = trim_end(join(row) <with: "">))
+
+fn trim_end(t):
+    var end = t.length
+    while end > 0 and t[end - 1] == " ":
+        end -= 1
+    return t.slice(0, end)
+
+fn cursor(s) = [s.row, s.col]
+
+fn write(s, input):
+    for c in input:
+        if s.pending != "":
+            s.pending += c
+            if s.pending.length == 2 and c != "[":
+                s.pending = ""   # an escape code we don't follow
+            else if s.pending.length > 2 and c.matches("[@-~]"):
+                control(s, s.pending.slice(2, s.pending.length - 1), c)
+                s.pending = ""
+        else if c == ESCAPE:
+            s.pending = c
+        else:
+            put(s, c)
+
+fn put(s, c):
+    if c == "\n":
+        new_line(s)
+    else if c == "\r":
+        s.col = 0
+    else if c == "\t":
+        s.col = min([(math.floor(s.col / 4) + 1) * 4, s.width - 1])
+    else if c == character(8):
+        if s.col > 0:
+            s.col -= 1
+            s.rows[s.row][s.col] = " "
+    else if c.code() < 32 or c.code() == 127:
+        return nothing
+    else:
+        if s.col + 1 > s.width:
+            new_line(s)
+        s.rows[s.row][s.col] = c
+        s.col = min([s.col + 1, s.width - 1])
+
+fn new_line(s):
+    s.row += 1
+    s.col = 0
+    if s.row >= s.height:
+        s.rows.remove(s.rows[0])
+        s.rows.add(blank_row(s.width))
+        s.row = s.height - 1
+
+# An escape code: ESC [ params action.
+fn control(s, params, action):
+    var numbers = []
+    for p in params.split(";"):
+        if p.matches("[0-9]+"):
+            numbers.add(number(p))
+    fn first(default):
+        if numbers.length > 0:
+            return numbers[0]
+        return default
+    fn amount() = max([first(1), 1])
+    match action:
+        "J" =>
+            if first(0) == 2:
+                for r in 0...s.height - 1:
+                    s.rows[r] = blank_row(s.width)
+            else:
+                clear_from(s, s.row, s.col)
+                for r in s.row + 1...s.height - 1:
+                    s.rows[r] = blank_row(s.width)
+        "K" => clear_from(s, s.row, s.col)
+        "H" => go_to(s, numbers)
+        "f" => go_to(s, numbers)
+        "A" => s.row = max([s.row - amount(), 0])
+        "B" => s.row = min([s.row + amount(), s.height - 1])
+        "C" => s.col = min([s.col + amount(), s.width - 1])
+        "D" => s.col = max([s.col - amount(), 0])
+        _ => nothing   # colours (m) and the rest change nothing on screen
+
+fn clear_from(s, row, col):
+    for c in col...s.width - 1:
+        s.rows[row][c] = " "
+
+fn go_to(s, numbers):
+    var row = 1
+    var col = 1
+    if numbers.length > 0:
+        row = numbers[0]
+    if numbers.length > 1:
+        col = numbers[1]
+    s.row = min([max([row - 1, 0]), s.height - 1])
+    s.col = min([max([col - 1, 0]), s.width - 1])
+
+# The prompt, as TruShell shows it.
+fn prompt() = cli.paint("trushell ❯", "bold cyan")
+
+test "renders unicode text":
+    var t = new_screen(3, 8)
+    write(t, "你好")
+    expect lines(t) == ["你好", "", ""]
+
+test "handles new lines and cursor motion":
+    var t = new_screen(3, 5)
+    write(t, "AB")
+    write(t, "\n")
+    write(t, "CD")
+    expect lines(t) == ["AB", "CD", ""]
+
+test "overwrites cells and keeps gaps":
+    var t = new_screen(3, 5)
+    write(t, "A")
+    write(t, "\r")
+    write(t, "B")
+    expect lines(t) == ["B", "", ""]
+    var u = new_screen(3, 5)
+    write(u, "AB")
+    write(u, "{ESCAPE}[4C")
+    write(u, "C")
+    expect lines(u) == ["AB  C", "", ""]
+
+test "clear line and clear to end keep the cursor":
+    var t = new_screen(3, 5)
+    write(t, "ABC")
+    write(t, "{ESCAPE}[2D")
+    write(t, "{ESCAPE}[K")
+    expect lines(t) == ["A", "", ""]
+    expect cursor(t) == [0, 1]
+    var u = new_screen(3, 5)
+    write(u, "AB")
+    write(u, "\n")
+    write(u, "CD")
+    write(u, "{ESCAPE}[2;1H")
+    write(u, "{ESCAPE}[J")
+    expect lines(u) == ["AB", "", ""]
+    expect cursor(u) == [1, 0]
+
+test "scrolls when it runs out of rows":
+    var t = new_screen(2, 5)
+    write(t, "one\ntwo\nthree")
+    expect lines(t) == ["two", "three"]

@@ -1,0 +1,142 @@
+# What an AI agent does with TruShell, from outside: each test runs the
+# real program and reads its report.
+
+use files
+use json
+use process
+use system
+use time
+
+fn project_folder():
+    for path in [".", ".."]:
+        if files.exists("{path}/trushell.rv"):
+            return files.full_path(path)
+    stop("run the tests from the trushell folder: rove test")
+
+# The program, built once for all the tests here.
+fn built():
+    let place = files.temp_folder()
+    files.copy(project_folder(), "{place}/src")
+    let made = system.run(["rove", "build", "trushell.rv"], {"folder": "{place}/src"})
+    if made["code"] != 0:
+        stop("couldn't build trushell: {made["output"]}{made["errors"]}")
+    return "{place}/src/trushell"
+
+let SHELL = built()
+let PLACE = files.full_path(files.temp_folder())
+let KEEP = files.temp_folder()
+files.write("{PLACE}/a.txt", "one\n")
+
+fn ask(words, input = ""):
+    return system.run([SHELL] + words, {"folder": PLACE, "env": {"TRUSHELL_HOME": KEEP}, "input": input, "seconds": 30})
+
+fn says(words):
+    return ask(words)["output"]
+
+# The number of the run a report is about.
+fn number_in(report) = number(report.find_all("[0-9]+")[0])
+
+test "a run says how it went, and passes its code on":
+    expect says(["do", "echo hello"]).contains(": ok, ")
+    expect says(["do", "echo hello"]).ends_with("hello\n")
+    let r = ask(["do", "echo oops >&2; exit 3"])
+    expect r["code"] == 3
+    expect r["output"].contains("FAILED with code 3")
+    expect r["output"].contains("oops")
+    expect says(["do", "surely-no-such-thing"]).contains("no such command")
+
+test "a failure inside a pipe isn't hidden":
+    expect says(["do", "ls /surely/not | tail -1"]).contains("PART OF THE PIPE FAILED")
+    expect says(["do", "yes | head -1"]).contains(": ok, ")
+
+test "the folder and variables stay, in each session apart":
+    says(["do", "mkdir -p in && cd in && export TS_X='a  b'", "--session", "s1"])
+    expect says(["do", "pwd; echo \"$TS_X\"", "--session", "s1"]).contains("/in\na  b\n")
+    expect says(["do", "pwd; echo \"[$TS_X]\"", "--session", "s2"]).contains("{PLACE}\n[]\n")
+    says(["do", "unset TS_X", "--session", "s1"])
+    expect says(["do", "echo \"[$TS_X]\"", "--session", "s1"]).contains("[]")
+    expect says(["do", "exit 4", "--session", "s1"]).contains("code 4")
+    expect says(["do", "pwd", "--session", "s1"]).contains("/in\n")
+
+test "changed files are listed, and undo puts them back":
+    let r = says(["do", "echo two > a.txt; echo n > 'new file.txt'", "--session", "u"])
+    expect r.contains("[files edited a.txt; new new file.txt]")
+    expect says(["undo", "{number_in(r)}"]).contains("put back a.txt; removed new file.txt")
+    expect files.read("{PLACE}/a.txt") == "one\n"
+    expect not files.exists("{PLACE}/new file.txt")
+
+test "something long doesn't block, and can be waited for and stopped":
+    let begun = time.seconds()
+    let r = says(["do", "echo up; sleep 30", "--until", "up"])
+    let id = "{number_in(r)}"
+    expect r.contains("the text you waited for is there")
+    expect says(["do", "echo still answering"]).contains("still answering")
+    expect says(["wait", id, "--seconds", "0.2"]).contains("STILL RUNNING")
+    expect says(["stop", id]).contains("STOPPED")
+    expect time.seconds() - begun < 15
+
+test "what a line leaves running is told and can be stopped":
+    let r = says(["do", "sleep 40 & echo go"])
+    expect r.contains("it left something running")
+    expect says(["stop", "{number_in(r)}"]).contains("nothing of it is running now")
+    expect not says(["do", "echo quiet"]).contains("left something")
+
+test "questions are answered with type, or said to be unanswered":
+    let r = says(["do", "read -r a; echo \"got $a\"", "--can-type"])
+    expect r.contains("waiting for someone to type")
+    expect says(["type", "{number_in(r)}", "yes please"]).contains("got yes please")
+    expect says(["do", "printf 'Go on? [y/N] '; read -r a || exit 1"]).contains("nobody could answer")
+
+test "long output is cut with its line numbers, and can be read":
+    let r = says(["do", "seq 1 9000"])
+    expect r.length < 9000
+    expect r.contains("not shown: read run")
+    let id = "{number_in(r)}"
+    expect says(["read", id, "--from", "4000", "--to", "4001"]).contains("4000: 4000\n4001: 4001\n")
+    expect says(["read", id, "--find", "8765"]).contains("8765: 8765")
+
+test "what's refused never runs":
+    let r = ask(["do", "echo x > ran.txt; rm -r .git"])
+    expect r["code"] == 2
+    expect r["output"].contains("not run")
+    expect not files.exists("{PLACE}/ran.txt")
+
+# ---- over MCP
+
+fn talk(messages):
+    let lines = join(map(messages, fn(m) = json.text(m))) <with: "\n"> + "\n"
+    # The input stays open while the slow call goes on.
+    let r = system.run(["bash", "-c", "(cat; sleep 1.2) | \"$0\" mcp", SHELL], {"folder": PLACE, "env": {"TRUSHELL_HOME": KEEP}, "input": lines, "seconds": 30})
+    var out = {}
+    for line in r["output"].lines():
+        let m = json.parse(line)
+        out["{m.get("id", "none")}"] = m
+    return out
+
+let NEW_WAY = {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}
+
+test "both ways of speaking MCP":
+    let r = talk([
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}}},
+        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+        {"jsonrpc": "2.0", "id": 3, "method": "server/discover", "params": {"_meta": NEW_WAY}},
+        {"jsonrpc": "2.0", "id": 4, "method": "tools/list", "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "1900-01-01"}}},
+        {"jsonrpc": "2.0", "id": "five", "method": "tools/call", "params": {"name": "run", "arguments": {"command": "echo hi"}, "_meta": NEW_WAY}},
+        {"jsonrpc": "2.0", "id": 6, "method": "surely/not"},
+    ])
+    expect r["1"]["result"]["protocolVersion"] == "2025-06-18"
+    expect r["2"]["result"]["tools"].length == 6
+    expect r["3"]["result"]["supportedVersions"].contains("2026-07-28")
+    expect r["3"]["result"]["resultType"] == "complete"
+    expect r["4"]["error"]["code"] == -32022
+    expect r["five"]["result"]["content"][0]["text"].contains("hi")
+    expect r["five"]["result"]["isError"] == false
+    expect r["6"]["error"]["code"] == -32601
+
+test "a server is stopped once its agent has gone":
+    let mark = "3{random_digits()}"
+    talk([{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "run", "arguments": {"command": "sleep {mark}", "seconds": 0.1}}}])
+    expect process.run(["pgrep", "-f", "sleep {mark}"]).output == ""
+
+fn random_digits() = "{round(time.seconds() * 1000)}".slice(6)

@@ -1,0 +1,196 @@
+# Turning a line into tokens: words, numbers, strings, operators.
+#
+# This follows TruShell's lexer (src/parser.rs): the same tokens, made by
+# the same rules, so a line means the same thing in both.
+
+# One token. `kind` says what it is: a word like "identifier", "number",
+# "string", "flag", "boolean", "fd" or "let", or the operator itself, like
+# "|", ">>" or "==". `text` holds the token's own text, where it has one.
+type Token:
+    kind: text
+    text: text = ""
+    quote: text = ""   # for a string: the quote it was written in
+
+let OPERATOR_STARTS = "|<>&()\{\},;=+-*/"
+
+# What ends a path: the operators that can follow one.
+let PATH_ENDS = "|<>&;()\{\},"
+
+# Does a path start here? A / or ~ at the start of a word, or a . that
+# starts ./ or ../, but not / between numbers, which divides.
+fn starts_path(chars, i):
+    let c = chars[i]
+    if i > 0 and not is_space(chars[i - 1]) and not "|<>&;(\{=".contains(chars[i - 1]):
+        return false
+    var next = ""
+    if i + 1 < chars.length:
+        next = chars[i + 1]
+    if c == "/" or c == "~":
+        return next == "" or not is_space(next)
+    if c == ".":
+        return next == "/" or next == "."
+    return false
+
+fn is_space(c) = c == " " or c == "\t" or c == "\n" or c == "\r"
+fn is_letter(c) = c.matches("[A-Za-z_$]")
+fn is_digit(c) = c.matches("[0-9]")
+fn is_word_char(c) = c.matches("[A-Za-z0-9_$]")
+
+# The tokens of a line, or err(why).
+fn tokenize(line):
+    var tokens = []
+    var chars = []
+    for c in line:
+        chars.add(c)
+    var i = 0
+    let n = chars.length
+
+    fn at(k):
+        if k < n:
+            return chars[k]
+        return ""
+
+    while i < n:
+        let c = chars[i]
+        if is_space(c):
+            i += 1
+        else if starts_path(chars, i):
+            # A path like /tmp, ./run, ../notes or ~/notes: one word.
+            var path = ""
+            while i < n and not is_space(chars[i]) and not PATH_ENDS.contains(chars[i]):
+                path += chars[i]
+                i += 1
+            tokens.add(Token("word", path))
+        else if c == "$" and at(i + 1) == "?":
+            tokens.add(Token("identifier", "$?"))   # the last command's exit code
+            i += 2
+        else if is_letter(c):
+            var word = ""
+            while i < n and is_word_char(chars[i]):
+                word += chars[i]
+                i += 1
+            # notes.txt or src/main.rs: a file name, not a property.
+            if not word.starts_with("$") and (at(i) == "." or at(i) == "/") and at(i + 1) != "" and not is_space(at(i + 1)) and not PATH_ENDS.contains(at(i + 1)):
+                while i < n and not is_space(chars[i]) and not PATH_ENDS.contains(chars[i]):
+                    word += chars[i]
+                    i += 1
+                tokens.add(Token("word", word))
+            else if word == "let":
+                tokens.add(Token("let"))
+            else if word == "true" or word == "false":
+                tokens.add(Token("boolean", word))
+            else:
+                tokens.add(Token("identifier", word))
+        else if is_digit(c):
+            var digits = ""
+            while i < n and is_digit(chars[i]):
+                digits += chars[i]
+                i += 1
+            if at(i) == ">" or at(i) == "<":
+                if number(digits) > 255:
+                    return err("Invalid file descriptor")
+                tokens.add(Token("fd", digits))
+            else:
+                # A number may carry a unit, like 1mb or 500ms.
+                var text = digits
+                while i < n and chars[i].matches("[A-Za-z0-9]"):
+                    text += chars[i]
+                    i += 1
+                tokens.add(Token("number", text))
+        else if c == "&":
+            if at(i + 1) != ">":
+                return err("Unexpected '&' without redirect")
+            tokens.add(Token("&>"))
+            i += 2
+        else if c == "\"" or c == "'":
+            let quote = c
+            var value = ""
+            var closed = false
+            i += 1
+            while i < n and not closed:
+                let d = chars[i]
+                i += 1
+                if d == quote:
+                    closed = true
+                else if d == "\\" and quote == "\"":
+                    # As in sh: in double quotes a backslash keeps only
+                    # \ " $ and ` as they are, so "\n" stays \n for printf.
+                    if i < n and "\\\"$`".contains(chars[i]):
+                        value += chars[i]
+                        i += 1
+                    else:
+                        value += "\\"
+                else:
+                    value += d
+            if not closed:
+                return err("Unterminated string literal")
+            tokens.add(Token("string", value, quote))
+        else if c == "=" or c == ">" or c == "<" or c == "!":
+            let two = c + at(i + 1)
+            if two == "==" or two == ">>" or two == "<<" or two == "!=" or two == ">=" or two == "<=":
+                tokens.add(Token(two))
+                i += 2
+            else if c == "!":
+                return err("Unexpected '!' without '='")
+            else:
+                tokens.add(Token(c))
+                i += 1
+        else if c == "-":
+            # A flag like -la or --help, unless an operator or the end
+            # comes straight after, which makes it a minus.
+            let next = at(i + 1)
+            if next != "" and not is_space(next) and not ">|<&;()\{\}=+*/".contains(next):
+                var flag = "-"
+                i += 1
+                if at(i) == "-":
+                    flag += "-"
+                    i += 1
+                while i < n and chars[i].matches("[A-Za-z0-9_-]"):
+                    flag += chars[i]
+                    i += 1
+                tokens.add(Token("flag", flag))
+            else:
+                tokens.add(Token("-"))
+                i += 1
+        else if OPERATOR_STARTS.contains(c) or c == ".":
+            tokens.add(Token(c))
+            i += 1
+        else:
+            # Anything else: a word, up to a space or an operator.
+            var word = ""
+            while i < n and not is_space(chars[i]) and not OPERATOR_STARTS.contains(chars[i]):
+                word += chars[i]
+                i += 1
+            tokens.add(Token("word", word))
+    return ok(tokens)
+
+# Just the kinds, for tests.
+fn kinds(tokens) = map(tokens, fn(t) = t.kind)
+
+test "let and a pipeline":
+    let t = tokenize("let x = 5")?
+    expect kinds(t) == ["let", "identifier", "=", "number"]
+    expect t[1].text == "x"
+    let p = tokenize("ls() | filter \{ $it.size > 1mb \}")?
+    expect kinds(p).contains("|")
+    expect p[p.length - 2] == Token("number", "1mb")
+
+test "flags, minus and redirects":
+    expect kinds(tokenize("ls -la --all")?) == ["identifier", "flag", "flag"]
+    expect kinds(tokenize("5 - 3")?) == ["number", "-", "number"]
+    expect kinds(tokenize("cmd 2> err.txt &> all.txt >> more")?) == ["identifier", "fd", ">", "word", "&>", "word", ">>", "identifier"]
+
+test "strings and mistakes":
+    expect tokenize("echo \"a \\\"b\\\"\" 'c d'")? == [Token("identifier", "echo"), Token("string", "a \"b\"", "\""), Token("string", "c d", "'")]
+    expect tokenize("echo \"open") == err("Unterminated string literal")
+    expect tokenize("a & b") == err("Unexpected '&' without redirect")
+    expect tokenize("!x") == err("Unexpected '!' without '='")
+
+test "words, paths and comparisons":
+    expect tokenize("cat ~/notes")? == [Token("identifier", "cat"), Token("word", "~/notes")]
+    expect tokenize("echo $?")?[1] == Token("identifier", "$?")
+    expect tokenize("cd /tmp")? == [Token("identifier", "cd"), Token("word", "/tmp")]
+    expect tokenize("./run.sh ../x notes.txt src/main.rs")? == [Token("word", "./run.sh"), Token("word", "../x"), Token("word", "notes.txt"), Token("word", "src/main.rs")]
+    expect kinds(tokenize("$it.size > 4/2")?) == ["identifier", ".", "identifier", ">", "number", "/", "number"]
+    expect tokenize("printf \"a\\nb \\$x\"")?[1].text == "a\\nb $x"
+    expect kinds(tokenize("$a >= 3 != 4")?) == ["identifier", ">=", "number", "!=", "number"]

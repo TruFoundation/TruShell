@@ -1,0 +1,79 @@
+# Stopping a few commands that are almost always slips and can't be undone.
+#
+# This isn't a security wall: a program that wants to do harm has many
+# other ways. Run an agent you don't trust in a container.
+
+use files
+use system
+
+# Folders nobody means to delete whole.
+let PRECIOUS = ["/", "/*", "~", "~/", "~/*", "$HOME", "$HOME/", "$HOME/*", "$\{HOME\}", ".git", "./.git", "/home", "/Users", "/etc", "/usr", "/var"]
+
+# Why this line shouldn't run, or nothing.
+fn refuse(line, home):
+    for part in parts_of(line):
+        let words = drop_sudo(part.words())
+        if words.length > 0:
+            let why = refuse_words(words)
+            if why != nothing:
+                return why
+    # A person's own rules: one piece of text on each line of ~/.trushell/never.
+    let path = "{home}/never"
+    if files.exists(path):
+        for rule in files.lines(path):
+            let text = rule.trim()
+            if text != "" and not text.starts_with("#") and line.contains(text):
+                return "the rules in {path} say never to run \"{text}\""
+    return nothing
+
+fn parts_of(line):
+    var out = line
+    for mark in ["&&", "||", ";", "|", "&", "\n"]:
+        out = out.replace(mark, "\u{1}")
+    return out.split("\u{1}")
+
+fn drop_sudo(words):
+    var i = 0
+    while i < words.length and (words[i] == "sudo" or words[i].find_all("^[A-Za-z_][A-Za-z0-9_]*=").length > 0):
+        i += 1
+    return words.slice(i)
+
+fn refuse_words(words):
+    let name = words[0]
+    let rest = words.slice(1)
+    if name == "rm":
+        let deep = filter(rest, fn(w) = w == "--recursive" or w.find_all("^-[a-zA-Z]*[rR]").length > 0)
+        if deep.length == 0:
+            return nothing
+        for w in rest:
+            let bare = w.replace("\"", "").replace("'", "")
+            if PRECIOUS.contains(bare) or bare == system.env("HOME"):
+                return "it would delete {bare} and everything in it, and that can't be undone"
+    if name.starts_with("mkfs"):
+        return "it would wipe a disk"
+    if name == "dd":
+        for w in rest:
+            if w.starts_with("of=/dev/") and not ["of=/dev/null", "of=/dev/stdout"].contains(w):
+                return "it would write over a disk"
+    return nothing
+
+test "deleting a precious folder is refused":
+    for folder in PRECIOUS:
+        expect refuse_words(["rm", "-rf", folder]) != nothing
+        expect refuse_words(["rm", "-r", "-f", "\"{folder}\""]) != nothing
+    expect refuse_words(["mkfs.ext4", "/dev/x"]) != nothing
+    expect refuse_words(["dd", "if=x", "of=/dev/x"]) != nothing
+
+test "ordinary lines aren't refused":
+    for line in ["rm -r build", "rm -r ./node_modules old/x", "echo rm", "rm notes.txt", "dd if=a of=/dev/null", "git rm -r old"]:
+        expect refuse(line, "/nowhere") == nothing
+
+test "each part of a line is looked at":
+    expect parts_of("a && b | c; d").length == 4
+    expect drop_sudo(["sudo", "X=1", "ls"]) == ["ls"]
+
+test "a person's own rules":
+    let home = files.temp_folder()
+    files.write("{home}/never", "# mine\ngit push\n")
+    expect refuse("git push origin main", home) != nothing
+    expect refuse("git pull", home) == nothing
