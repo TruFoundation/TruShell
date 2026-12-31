@@ -264,7 +264,9 @@ fn rest_of_word(r, start):
         word = start.kind
     var plain = PLAIN.contains(start.kind) and not word.contains("$")
     var t = peek_token(r)
-    while t != nothing and t.touches and not COMMAND_ENDS.contains(t.kind):
+    # In --count=2>out the 2 ends the word; only a 2 on its own, as in
+    # `make 2>out`, says which output to send.
+    while t != nothing and t.touches and (t.kind == "fd" or not COMMAND_ENDS.contains(t.kind)):
         let more = if t.text == "": t.kind else: t.text
         if not plain or not PLAIN.contains(t.kind) or more.contains("$"):
             return err(ONE_WORD)
@@ -290,10 +292,11 @@ fn command_from_name(r, first):
             let word = rest_of_word(r, t)?
             if word == t.text and t.kind == "boolean":
                 args.add(BoolLiteral(word == "true"))
-            else if word == t.text and t.kind == "number" and not word.matches("0[0-9]+") and word.length <= 18:
+            else if word.matches("0|[1-9][0-9]*") and word.length <= 18:
                 args.add(number_literal(word)?)
             else:
-                # 007 stays 007: to a program it's a word, not an amount.
+                # 007, 3D and 2nd stay as typed: to a program they're words,
+                # not amounts.
                 args.add(StringLiteral(word))
         else:
             going = false
@@ -387,7 +390,8 @@ test "words stay whole":
     expect args("cat my-file src/a-b.txt") == ["my-file", "src/a-b.txt"]
     expect args("echo 2026-12-31 a:b k=v --x=y -") == ["2026-12-31", "a:b", "k=v", "--x=y", "-"]
     expect parse_line("apt-get update")? == Command("apt-get", [StringLiteral("update")])
-    for line in ["echo 'x'y", "echo x'y'", "echo $HOME/x", "echo a*b"]:
+    expect args("mkdir my-file 2nd 3D 1MB 007") == ["my-file", "2nd", "3D", "1MB", "007"]
+    for line in ["echo 'x'y", "echo x'y'", "echo $HOME/x", "echo a*b", "echo --count=2>out"]:
         expect parse_line(line) == err(ONE_WORD)
     expect parse_line("echo hi > out there") == err("Unexpected input after end of statement")
     expect parse_line("echo hi > my-file.txt")? == Redirect(Command("echo", [StringLiteral("hi")]), 1, "truncate", "my-file.txt", false)

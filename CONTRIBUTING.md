@@ -26,7 +26,7 @@ expert. Being careful helps more than being clever.
 
 TruShell is written in [Rove](https://github.com/rove-language/rove), and
 `install_rove.sh` installs the version we build with (it goes in `~/.rove`).
-You also need a C compiler, bash and git. New to Rove? Its README is a
+You also need a C compiler, bash, git and curl. New to Rove? Its README is a
 short tour.
 
 

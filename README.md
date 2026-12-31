@@ -218,8 +218,9 @@ list.
 ## Try it
 
 You need [Rove](https://github.com/rove-language/rove#install) 0.6.0, a C
-compiler, bash and git. The script below installs exactly the Rove we build
-with; skip its two lines if you have it.
+compiler, bash, git and curl. The script below installs exactly the Rove we
+build with; if `rove version` already says 0.6.0, skip that line and the one
+after it.
 
     git clone https://github.com/TruFoundation/TruShell.git
     cd TruShell

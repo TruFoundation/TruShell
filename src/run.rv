@@ -27,6 +27,7 @@ type Session:
     names: dict = {}
     last_code: number = 0
     before: number = 0     # what $? is: how the line before ended
+    signal: any = nothing  # what stopped the last program, like "SIGINT"
     ended: any = nothing   # the code, once a line bash ran said `exit`
     line: text = ""             # the line being run, as typed
     background: bool = false    # it ended in &
@@ -184,6 +185,7 @@ fn evaluate(s, node):
             var last = nothing
             for statement in body:
                 last = evaluate(s, statement)?
+                s.before = s.last_code   # $? in the next one
             return ok(last)
         parser.Identifier(name) => return run_stages(s, [parser.Command(name)])
         parser.Command(name, args) => return run_stages(s, [node])
@@ -320,6 +322,7 @@ fn run_programs(s, commands, options):
 # After programs had the terminal: if Ctrl-Z stopped them, they're a job.
 fn after_front(s, result, line):
     s.last_code = result["code"]
+    s.signal = result["signal"]
     let job = result["stopped"]
     if job != nothing:
         s.jobs[job] = line

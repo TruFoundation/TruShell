@@ -37,6 +37,11 @@ fn starts_path(chars, i):
         return next == "/" or next == "."
     return false
 
+# A quote or a backslash in the middle of a word, as in ./my\ file.
+let FOR_SH = "A quote or backslash inside a word is for sh to read"
+
+fn quoting(word) = word.contains("\\") or word.contains("'") or word.contains("\"")
+
 fn is_space(c) = c == " " or c == "\t" or c == "\n" or c == "\r"
 fn is_letter(c) = c.matches("[A-Za-z_$]")
 fn is_digit(c) = c.matches("[0-9]")
@@ -71,6 +76,8 @@ fn tokenize(line):
             while i < n and not is_space(chars[i]) and not PATH_ENDS.contains(chars[i]):
                 path += chars[i]
                 i += 1
+            if quoting(path):
+                return err(FOR_SH)
             tokens.add(Token("word", path))
         else if c == "$" and at(i + 1) == "?":
             tokens.add(Token("identifier", "$?"))   # the last command's exit code
@@ -85,6 +92,8 @@ fn tokenize(line):
                 while i < n and not is_space(chars[i]) and not PATH_ENDS.contains(chars[i]):
                     word += chars[i]
                     i += 1
+                if quoting(word):
+                    return err(FOR_SH)
                 tokens.add(Token("word", word))
             else if word == "let":
                 tokens.add(Token("let"))
@@ -164,7 +173,7 @@ fn tokenize(line):
                 tokens.add(Token("-"))
                 i += 1
         else if c == "\\":
-            return err("A backslash is for sh to read")
+            return err(FOR_SH)
         else if c == "#" and (i == 0 or is_space(chars[i - 1])):
             return err("A comment is for sh to skip")
         else if OPERATOR_STARTS.contains(c) or c == ".":
@@ -176,6 +185,8 @@ fn tokenize(line):
             while i < n and not is_space(chars[i]) and not OPERATOR_STARTS.contains(chars[i]):
                 word += chars[i]
                 i += 1
+            if quoting(word):
+                return err(FOR_SH)
             tokens.add(Token("word", word))
         if tokens.length > counted:
             tokens[counted].touches = began == ended
@@ -204,6 +215,10 @@ test "which tokens touch the one before":
     expect touching("cat my-file") == [false, false, true]
     expect touching("a - b") == [false, false, false]
     expect touching("say 'x'y") == [false, false, true]
+
+test "a quote or backslash inside a word is for sh":
+    for line in ["rm ./my\\ file", "cat ./\"my file\"", "cat a.b'c'", "echo é'x'", "echo a\\ b", "echo hi > ./'a b'"]:
+        expect tokenize(line) == err(FOR_SH)
 
 test "strings and mistakes":
     expect tokenize("echo \"a \\\"b\\\"\" 'c d'")? == [Token("identifier", "echo"), Token("string", "a \"b\"", "\""), Token("string", "c d", "'")]

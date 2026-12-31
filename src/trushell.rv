@@ -162,7 +162,9 @@ fn run_in_bash(session, line):
         env[name] = run.show(session.names[name])
     run.run_programs(session, [sh.command(line, "{place}/left", session.before)], {"env": env})
     if not session.background:
-        session.ended = sh.exited("{place}/left")
+        # Ctrl-C ends bash too, but that isn't the line saying `exit`.
+        if session.signal == nothing:
+            session.ended = sh.exited("{place}/left")
         # Not the let names: those stay TruShell's own.
         sh.take_over("{place}/left", session.names.keys())
         files.delete_folder(place)

@@ -48,6 +48,11 @@ test "the README's session":
     expect files.read("{folder}/errors.txt") == "ERROR disk full\nERROR again\n"
     files.delete_folder(folder)
 
+test "a line stopped with Ctrl-C doesn't end the shell":
+    let r = session("true && kill -INT $$\necho code $?\nexit\n")
+    expect r["output"].contains("code 130")
+    expect r["output"].contains("Goodbye!")
+
 test "units, status and mistakes":
     let r = session("1mb + 512kb\nfalse_cmd_x\nsh -c 'exit 42'\necho $?\n1 / 0\nexit\n")
     expect r["output"].contains("1536kb")
@@ -88,6 +93,12 @@ test "words stay whole":
     expect one_line("# only a comment")["code"] == 0
     expect one_line("let n = \{ echo a-b.txt; 42 \}\necho $n")["output"] == "a-b.txt\n42\n"
     expect one_line("echo ~/x 'a'b")["output"] == "{HOME}/x ab\n"
+    expect one_line("printf '%s|' ./my\\ file ./\"a b\"c.d'e f' x.y'z'")["output"] == "./my file|./a bc.de f|x.yz|"
+    expect one_line("echo my-file 2nd 3D 1MB")["output"] == "my-file 2nd 3D 1MB\n"
+    expect one_line("cd {HOME}\necho --count=2>out\ncat out")["output"] == "--count=2\n"
+    expect one_line("cd {HOME}\necho hi > ./\"a b\"\ncat 'a b'")["output"] == "hi\n"
+    expect one_line("\{ sh -c 'exit 7'; $? \}")["output"] == "7\n"
+    expect one_line("(true) == true")["output"] == "true\n"
     expect one_line("echo my-file | tr a-z A-Z")["output"] == "MY-FILE\n"
 
 test "the end of input ends the shell":
