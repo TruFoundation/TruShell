@@ -67,12 +67,14 @@ jobs:
     needs: [check, test, acceptance]
     runs-on: ubuntu-latest
     steps:
+      # Asks for success by name. A job that never gets a machine (Macs run
+      # short) counts as neither failed nor cancelled here.
       - name: Check required jobs
-        shell: bash
+        env:
+          RESULTS: ${{ needs.check.result }} ${{ needs.test.result }} ${{ needs.acceptance.result }}
         run: |
-          if [ "${{ contains(needs.*.result, 'failure') }}" = "true" ] || \
-             [ "${{ contains(needs.*.result, 'cancelled') }}" = "true" ] || \
-             [ "${{ contains(needs.*.result, 'skipped') }}" = "true" ]; then
+          echo "check, test, acceptance: $RESULTS"
+          if [ "$RESULTS" != "success success success" ]; then
             echo "::error::one or more required CI jobs did not succeed"
             exit 1
           fi
