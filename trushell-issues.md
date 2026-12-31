@@ -83,10 +83,10 @@ starting from scratch. Entries marked "unconfirmed" are still inferred
 from documents and haven't been reproduced against the code.
 
 In December 2026 the Rust code was replaced by one in Rove. It covers that
-checklist except for two things: there is no PTY abstraction any more, and
-only plugins in the text form (`.wat`) run. What an entry says about the
-code may still describe the Rust version; entries we have looked at since
-say so.
+checklist except that only plugins in the text form (`.wat`) run, and that
+there is no PTY abstraction (the Rust version had only the dependency for
+one). What an entry says about the code may still describe the Rust
+version; entries we have looked at since say so.
 
 
 ## Index

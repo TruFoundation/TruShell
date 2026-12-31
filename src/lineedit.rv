@@ -1,5 +1,5 @@
 # The line editor: arrow keys, history and the usual Emacs keys, like
-# the reedline editor TruShell uses. Reads keys with system.read_key.
+# reedline, the editor TruShell had in Rust. Reads keys with system.read_key.
 #
 #   left right home end      move (also Ctrl-B, Ctrl-F, Ctrl-A, Ctrl-E)
 #   up down                  older and newer lines from history (Ctrl-P, Ctrl-N)
