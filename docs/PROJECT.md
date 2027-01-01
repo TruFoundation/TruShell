@@ -96,7 +96,7 @@ turn out worse than they sound:
 | `src/rove_packages/wat/` | a WebAssembly text interpreter, its own package |
 | `tests/sessions.rv` | whole sessions of the interactive shell |
 | `tests/agents.rv` | what an agent does |
-| `tests/measure.sh` | the table above |
+| `tests/measure.sh` | the [table in the README](../README.md#how-much-shorter) |
 | `install.sh` | installs the newest release |
 | `packaging/` | installing Rove, the packages and their check, releases |
 

@@ -9,18 +9,22 @@ curl -fsSL https://raw.githubusercontent.com/TruFoundation/TruShell/main/install
 ~/.local/bin/trushell setup
 ```
 
-The first line installs it on Linux or macOS (Windows: inside WSL, which we have not tried). The
-second connects it to the agents it finds on your computer: Claude Code, Codex,
-Gemini CLI, Cursor and OpenCode. Start your agent again and it has a better
-terminal. Changed your mind? `trushell setup --remove` takes it out again.
+The first line installs it on Linux or macOS. (Windows: inside WSL, which we
+have not tried.) The second connects it to the agents it finds on your computer:
+Claude Code, Codex, Gemini CLI, Cursor and OpenCode. Start your agent again and
+it has a better terminal. Changed your mind? `~/.local/bin/trushell setup --remove`
+takes it out again.
 (Rather not pipe a script into your shell? [Here it is by hand](#install-by-hand).)
 
-Want to see it before you connect anything? In any project of yours:
+Want to see it before you connect anything? Run a line in any project of yours,
+the way an agent gets it:
 
 ```sh
-~/.local/bin/trushell do 'ls -la'          # a line, the way an agent gets it
-~/.local/bin/trushell watch                # what your agent runs, live
+~/.local/bin/trushell do --folder "$PWD" 'ls -la'
 ```
+
+And while your agent works, `~/.local/bin/trushell watch` in another terminal
+shows what it runs, live.
 
 TruShell is **alpha**: it works and is tested, but it isn't finished. What it
 can't do yet is [written down](#status-plainly), and we'd like to hear what
