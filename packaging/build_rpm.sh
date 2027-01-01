@@ -24,6 +24,11 @@ chmod +x "$BINARY_PATH" || true
 # "src=dest" so the binary lands at /usr/local/bin/trushell. Passing the
 # bare path with --prefix would install it at
 # /usr/local/bin/src/trushell, which is not on anyone's PATH.
-fpm -s dir -t rpm -n trushell -v "$VERSION" --depends bash --depends procps-ng --prefix /usr/local/bin "$BINARY_PATH=trushell" -p "$OUT_DIR/trushell_${VERSION}_x86_64.rpm"
+# fpm wants every flag before the files.
+fpm -s dir -t rpm -n trushell -v "$VERSION" -p "$OUT_DIR/trushell_${VERSION}_x86_64.rpm" \
+  --depends bash --depends procps-ng \
+  --license Apache-2.0 --maintainer TruFoundation --url https://github.com/TruFoundation/TruShell \
+  --description "Shell for people and AI agents. Alpha." \
+  --prefix /usr/local/bin "$BINARY_PATH=trushell"
 
 echo "RPM created in $OUT_DIR"

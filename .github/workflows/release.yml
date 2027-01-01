@@ -1,0 +1,121 @@
+name: Release
+
+# A push to main makes the tag and the release for the version in
+# src/commands.rv. A version that already has a release is left alone, so most
+# pushes only look. A pull request that touches the version, the packaging or
+# this file builds and tries everything, and publishes nothing.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - src/commands.rv
+      - packaging/**
+      - install.sh
+      - .github/workflows/release.yml
+      - .github/workflows/ci-packaging.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  version:
+    name: Is this version new?
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.look.outputs.version }}
+      new: ${{ steps.look.outputs.new }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(sh packaging/version.sh)"
+          [ -n "$version" ]
+          sh packaging/changes.sh "$version"
+          # Every release, and its tag: a mistake in asking stops here.
+          gh release list --limit 200 --json tagName --jq '.[].tagName' > tags
+          if grep -qx "v$version" tags; then new=no; else new=yes; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "new=$new" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build and try it (${{ matrix.kind }})
+    needs: version
+    if: github.event_name == 'pull_request' || needs.version.outputs.new == 'yes'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # static: one file that runs on every Linux, however old.
+          - { on: ubuntu-latest, kind: x86_64-linux, how: --static }
+          - { on: ubuntu-24.04-arm, kind: aarch64-linux, how: --static }
+          - { on: macos-latest, kind: aarch64-macos, how: "" }
+          - { on: macos-15-intel, kind: x86_64-macos, how: "" }
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 30
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+    steps:
+      - uses: actions/checkout@v4
+      - run: sh packaging/install_rove.sh
+      - run: rove test
+      - run: rove build ${{ matrix.how }} src/trushell.rv
+      - name: Pack it
+        run: |
+          mkdir out
+          cp src/trushell LICENSE.md out/
+          cd out
+          tar -czf trushell-${{ matrix.kind }}.tar.gz trushell LICENSE.md
+          shasum -a 256 trushell-${{ matrix.kind }}.tar.gz > trushell-${{ matrix.kind }}.tar.gz.sha256
+          rm trushell LICENSE.md
+      - name: Install it the way people will, and check it
+        run: |
+          TRUSHELL_INSTALL_FROM="file://$PWD/out" TRUSHELL_BIN="$PWD/bin" sh install.sh
+          PATH="$PWD/bin:$PATH" bash packaging/acceptance_test.sh
+          bin/trushell do 'echo it works'
+      - name: Check it on Alpine, which has no glibc
+        if: matrix.how == '--static'
+        run: docker run --rm -v "$PWD/bin:/new" alpine:3 sh -c "apk add -q bash procps git && /new/trushell do 'echo it works'"
+      - name: Show what the Mac program needs
+        if: matrix.how == ''
+        run: otool -L bin/trushell && otool -l bin/trushell | grep -A3 BUILD_VERSION
+      - uses: actions/upload-artifact@v4
+        with:
+          name: program-${{ matrix.kind }}
+          path: out/*
+          if-no-files-found: error
+
+  packages:
+    name: Linux packages
+    needs: version
+    if: github.event_name == 'pull_request' || needs.version.outputs.new == 'yes'
+    uses: ./.github/workflows/ci-packaging.yml
+
+  publish:
+    name: Publish
+    needs: [version, build, packages]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          (cd out && for f in *.deb *.rpm; do shasum -a 256 "$f" > "$f.sha256"; done)
+          ls -l out
+          sh packaging/changes.sh "$VERSION" > notes.md
+          gh release create "v$VERSION" out/* --target "$GITHUB_SHA" --title "v$VERSION" --notes-file notes.md

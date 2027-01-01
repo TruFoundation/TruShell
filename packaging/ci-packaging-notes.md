@@ -4,6 +4,7 @@
   The version is written there and nowhere else.
 - `build_deb.sh`: makes a `.deb` from a built `trushell`, with `dpkg-deb`.
 - `build_rpm.sh`: makes an `.rpm`, with `fpm`.
+- `changes.sh`: what `CHANGELOG.md` says about one version, for its release.
 - `version.sh`: reads TruShell's version from `src/commands.rv`.
 - `acceptance_test.sh`: checks the `trushell` on PATH.
 
@@ -35,3 +36,11 @@ PATH="$PWD/src:$PATH" bash packaging/acceptance_test.sh
 
 `ci.yml` runs it on every pull request, and `ci-packaging.yml` on the
 installed packages.
+
+## Making a release
+
+Change `VERSION` in `src/commands.rv` and write a `## VERSION` part in
+`CHANGELOG.md`. The pull request builds and tries every file. When it is
+merged, `release.yml` builds them again from `main`, runs the tests on all
+four kinds of computer, and makes the tag and the release. If one of them
+fails, nothing is released.

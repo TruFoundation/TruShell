@@ -81,12 +81,17 @@ one before Rove came in.
   `plan`, no actor in a log, and stdout and stderr come together.
 - **Not done, on purpose:** a hook that quietly sends an agent's own shell
   tool through TruShell. It should be tried with a real agent first.
-- **Not tried yet:** a real agent doing real work with it.
+- **Tried by an agent** on 2027-01-01: Claude ran its commands through
+  `trushell do` while making 4.0.0. What came of it: `do -` for lines with
+  awkward quotes, binary output no longer shown, and `setup`.
+- **A call waits 50 seconds, not 60**, because Codex gives up after 60.
+- **`setup` only adds the MCP server.** It doesn't touch AGENTS.md or
+  CLAUDE.md, and it leaves settings files with comments in them alone.
 
 ## Next steps, in order
 
-0. Agent side: try it with real agents on real tasks, against their own
-   shell tool; count turns and tokens. Then an installer.
+0. Agent side: real tasks with several agents, against their own shell
+   tool; count turns and tokens.
 
 1. Binary `.wasm` plugins: a reader for the binary form, feeding the
    same interpreter.

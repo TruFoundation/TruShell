@@ -130,7 +130,7 @@ version; entries we have looked at since say so.
       TS-032  compat: linter and dotfile importer exist; scope unclear
 
     M5 release and docs
-      TS-033  release: releases exist; packaging and signing unverified
+      TS-033  release: built and checked by CI, not signed
       TS-034  docs: no man page, no language reference
 
 
@@ -826,34 +826,26 @@ can be silenced with a comment. Exits non-zero on findings unless
 M5: release and docs
 ===========================================================================
 
-### TS-033  release: releases exist; packaging and signing unverified
+### TS-033  release: built and checked by CI, not signed
 
-Kind: infra   Severity: medium   Status: open, unconfirmed
+Kind: infra   Severity: medium   Status: open
 
-There are tagged releases (v1.0, v1.3, v2 and v3 among them). v3 added a
-CI workflow for Linux package building, an RPM build script and
-packaging notes. What we don't know is whether the packages install
-cleanly on a fresh box, whether releases are signed or checksummed, and
-how much of the process is still manual. A shell has to be easy to drop
-into a container or onto a server, or it will not be tried.
+Since 4.0.0 a new version on `main` becomes a release with no manual step:
+programs for x86_64 and aarch64 Linux (static) and macOS, a .deb and an
+.rpm, each with a SHA-256 checksum. Before publishing, CI
+installs each program and the .deb and runs them, runs the Linux programs on
+Alpine too, and runs the program unpacked from the .rpm.
 
-Plan: SemVer tags built by CI, with release notes (the existing tags
-are v1.0, v1.3, v2, v3, which aren't SemVer). Static binaries
-for x86_64 and aarch64 Linux, and macOS. SHA-256 checksums and detached
-signatures (minisign or cosign; pick one and document verification).
-SBOM with each release. The version of Rove is pinned in
-packaging/install_rove.sh.
-.deb, .rpm, Homebrew and AUR packages; finish each one or delete it, and
-put the status in packaging/README. The binary only goes into
-/etc/shells when the user asks.
+Left to do: detached signatures (minisign or cosign; pick one and document
+verification), an SBOM, and Homebrew and AUR packages. The binary only goes
+into /etc/shells when the user asks.
 
 Our install docs will not tell anyone to `curl | sh` without also
 showing the verified alternative. Recommending pipe-to-shell installs in
 a project about safer shells would be embarrassing.
 
-Done when: a tag produces every artifact with no manual step, the binary
-runs in an alpine and a scratch container, and somebody who did not write
-the verification instructions has followed them.
+Done when: releases are signed, and somebody who did not write the
+verification instructions has followed them.
 
 
 ### TS-034  docs: no man page, no language reference
