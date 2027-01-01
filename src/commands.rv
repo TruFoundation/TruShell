@@ -6,15 +6,21 @@ use system
 use agent
 use mcp
 use runs
+use setup
 use tools
 use watching
 
-let VERSION = "0.2.0"
+let VERSION = "4.0.0"
 
 let HELP = [
     "trushell                    the interactive shell",
     "trushell -c 'LINE'          run one line in TruShell's own language, for scripts",
+    "trushell setup              make it the terminal of the AI agents on this computer",
+    "                            (Claude Code, Codex, Gemini CLI, Cursor, OpenCode)",
+    "trushell setup --remove     take it out of them again",
+    "",
     "trushell do 'LINE'          run a line the way an AI agent wants it",
+    "trushell do -               the same, with the line or lines read from the input",
     "trushell wait RUN           wait more for a run that's still going",
     "trushell type RUN 'WORDS'   answer a run started with --can-type",
     "trushell stop RUN           stop a run and everything it started",
@@ -36,6 +42,7 @@ let TEACH = [
     "folder and exported variables from one line to the next, and reports the exit",
     "code, the output cut to size, and which files changed.",
     "",
+    "- Many lines or awkward quotes: `trushell do - <<'END'`, the lines, then `END`.",
     "- A server or anything long: `trushell do 'npm start' --until 'listening'`. It keeps",
     "  running; `trushell wait N`, `trushell read N` and `trushell stop N` go on from there.",
     "- Lines left out are marked with their numbers: `trushell read N --from 40 --to 90`,",
@@ -61,6 +68,7 @@ fn handle(words):
         "teach" =>
             print(join(TEACH) <with: "\n">)
             return 0
+        "setup" => return setup.setup(rest)
         "mcp" =>
             let home = runs.home_folder()
             runs.prepare(home)
@@ -100,7 +108,17 @@ fn read_words(name, words):
         i += 1
     if next < places.length and name != "read":
         return err("{name} needs {join(places) <with: " and ">}: trushell help shows how")
+    if name == "do" and args["command"] == "-":
+        args["command"] = whole_input()
     return ok(args)
+
+fn whole_input():
+    var lines = []
+    while not system.input_ended():
+        let line = input()
+        if line != "" or not system.input_ended():
+            lines.add(line)
+    return join(lines) <with: "\n">
 
 fn one(name, words):
     let home = runs.home_folder()

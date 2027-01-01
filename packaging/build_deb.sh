@@ -27,7 +27,7 @@ Architecture: $arch
 Maintainer: TruFoundation
 Section: shells
 Priority: optional
-Depends: libc6, bash, procps
+Depends: bash, procps
 Recommends: git
 Homepage: https://github.com/TruFoundation/TruShell
 Description: Experimental shell for people and AI agents

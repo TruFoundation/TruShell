@@ -1,9 +1,8 @@
 name: Package (deb/rpm)
 
+# release.yml runs this for every new version.
 on:
-  push:
-    tags:
-      - "v*"
+  workflow_call:
   workflow_dispatch:
 
 permissions:
@@ -21,7 +20,7 @@ jobs:
 
       - run: rove check && rove test
 
-      - run: rove build src/trushell.rv
+      - run: rove build --static src/trushell.rv
 
       - name: Install fpm
         run: |

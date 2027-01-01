@@ -100,6 +100,15 @@ test "long output is cut with its line numbers, and can be read":
     expect says(["read", id, "--from", "4000", "--to", "4001"]).contains("4000: 4000\n4001: 4001\n")
     expect says(["read", id, "--find", "8765"]).contains("8765: 8765")
 
+test "a line can come in on the input, quotes and all":
+    let r = ask(["do", "-"], "echo \"it's\" '$HOME'\n\nfor i in 1 2\ndo echo \"  $i\"\ndone\n")
+    expect r["output"].ends_with("it's $HOME\n  1\n  2\n")
+
+test "binary output isn't shown":
+    let r = says(["do", "head -c 5000 \"$(command -v bash)\""])
+    expect r.contains("[binary output, 5000 bytes, not shown")
+    expect r.length < 300
+
 test "what's refused never runs":
     let r = ask(["do", "echo x > ran.txt; rm -r .git"])
     expect r["code"] == 2

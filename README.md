@@ -1,32 +1,22 @@
 # TruShell
 
-A shell for people, and a terminal for AI agents, in one small program
-written in [Rove](https://github.com/rove-language/rove). It is alpha. It
-is not finished, it is not a bash replacement, and you should not trust it
-with anything you can't afford to lose.
+The terminal for AI agents, and a shell for people, in one small program.
+It is made in [Rove](https://github.com/rove-language/rove), and it is our
+first product in it.
 
-We're building it because we think a shell can be safer by default than
-the ones we all use, and the only way to find out whether that's true is
-to write one and see. This is what exists so far, what doesn't, and what
-we're still arguing with ourselves about.
+```sh
+curl -fsSL https://raw.githubusercontent.com/TruFoundation/TruShell/main/install.sh | sh
+trushell setup
+```
 
-Feedback is very welcome, especially the unflattering kind.
+The first line installs it on Linux or macOS. The second connects it to the
+agents it finds on your computer: Claude Code, Codex, Gemini CLI, Cursor and
+OpenCode. Start your agent again and it has a better terminal.
+(Rather not pipe a script into your shell? [Here it is by hand](#install-by-hand).)
 
-
-## Where it came from
-
-TruShell did not start as a shell in the strict sense. It began as a
-Python program, a "productivity shell" with todos, jokes, world clocks
-and a CSV viewer. Version 2 threw the engine out and rewrote it in
-Rust. In July and August 2026 we ran a sprint (v3) to turn it into what
-it is trying to be now: a Linux- and POSIX-compatible shell with a
-terminal core and sandboxed WASM extensions. In December 2026 we moved the
-whole thing to Rove, and gave it a side for AI agents. The Rust code is in
-the git history.
-
-That history is why there are odd leftovers lying around: task-management
-ideas in the old roadmap, a few repository topics, possibly some old
-package pages. We know. They're on the cleanup list.
+It is alpha: not finished, not a bash replacement, and not something to trust
+with anything you can't afford to lose. Feedback is very welcome, especially
+the unflattering kind.
 
 
 ## For AI agents
@@ -68,20 +58,23 @@ The lines are bash, because that is what agents already write well.
 
 ### Connect an agent
 
-Over MCP, for any agent that speaks it. In Claude Code:
+`trushell setup` does it for the agents it knows, `trushell setup codex` for
+just one, and `trushell setup --remove` takes it out again. It uses the
+agent's own command where there is one (`claude mcp add`), and otherwise adds
+one entry to its settings file. Nothing else in there changes.
 
-```console
-$ claude mcp add trushell -- /path/to/trushell mcp
-```
-
-Others take the same thing as JSON:
+Any other agent that speaks MCP takes this in its settings:
 
 ```json
 {"mcpServers": {"trushell": {"command": "/path/to/trushell", "args": ["mcp"]}}}
 ```
 
 Without MCP, any agent that has a shell can use `trushell do 'LINE'`:
-`trushell teach >> AGENTS.md` adds the few words it needs.
+`trushell teach >> AGENTS.md` adds the few words it needs. Lines with awkward
+quotes can come in on the input: `trushell do -`.
+
+The agent will ask you before it uses TruShell the first time, as with any
+new tool.
 
 ### Watch it work
 
@@ -134,8 +127,9 @@ takes about a tenth of a second more than plain bash.
   assume there are more.
 - We haven't measured the shell's speed. For agents we have a small table
   of how much shorter the output gets, above, and nothing else.
-- We've tested the agent side with scripts and an MCP client. No agent has
-  done real work through it yet.
+- We've tested the agent side with scripts, an MCP client, and by having an
+  agent (Claude) run its commands through it while working on TruShell. We
+  haven't measured whether agents finish more with it than without.
 - CI tests it on Linux and macOS. It's written on Linux. Windows: no.
 
 
@@ -172,7 +166,7 @@ takes about a tenth of a second more than plain bash.
 - `trushell -c 'LINE'` runs one line and ends with its exit code.
 - A [compatibility spec](POSIX_COMPATIBILITY_SPEC.md) with tests. It covers
   four behaviours, not "POSIX" as a whole.
-- Linux packages (.deb and .rpm), built by CI.
+- Ready-made programs for Linux and macOS, and Linux packages (.deb, .rpm).
 
 
 ## What doesn't work yet
@@ -191,6 +185,22 @@ takes about a tenth of a second more than plain bash.
   integer instructions, blocks, loops, branches, calls and memory. The
   Rust version could run both forms.
 - Lines longer than the screen are drawn badly while you type them.
+
+
+## Where it came from
+
+TruShell did not start as a shell in the strict sense. It began as a
+Python program, a "productivity shell" with todos, jokes, world clocks
+and a CSV viewer. Version 2 threw the engine out and rewrote it in
+Rust. In July and August 2026 we ran a sprint (v3) to turn it into what
+it is trying to be now: a Linux- and POSIX-compatible shell with a
+terminal core and sandboxed WASM extensions. In December 2026 we moved the
+whole thing to Rove, and gave it a side for AI agents. The Rust code is in
+the git history.
+
+That history is why there are odd leftovers lying around: task-management
+ideas in the old roadmap, a few repository topics, possibly some old
+package pages. We know. They're on the cleanup list.
 
 
 ## Something we know is wrong
@@ -215,7 +225,25 @@ purpose. If you find something that isn't on it, that's a bug in the
 list.
 
 
-## Try it
+## Install by hand
+
+The same as `install.sh` does, here for Linux on an ordinary PC. The other
+files are `aarch64-linux`, `aarch64-macos` (Apple chips) and `x86_64-macos`.
+
+    base=https://github.com/TruFoundation/TruShell/releases/latest/download
+    curl -fLO $base/trushell-x86_64-linux.tar.gz
+    curl -fLO $base/trushell-x86_64-linux.tar.gz.sha256
+    sha256sum -c trushell-x86_64-linux.tar.gz.sha256    # on macOS: shasum -a 256 -c
+    tar -xzf trushell-x86_64-linux.tar.gz trushell
+    mkdir -p ~/.local/bin && mv trushell ~/.local/bin/
+
+Each release also has a `.deb` and an `.rpm`. TruShell needs `bash` and `ps`,
+and `git` for the list of changed files and for `undo`. To update, install it
+again. To remove it: `trushell setup --remove`, then delete the program and
+`~/.trushell`.
+
+
+## Build it yourself
 
 You need [Rove](https://github.com/rove-language/rove#install) 0.6.0, a C
 compiler, bash, git and curl. The script below installs exactly the Rove we
@@ -229,8 +257,7 @@ after it.
     rove build src/trushell.rv
     ./src/trushell
 
-The program is one file. Copy it anywhere. While hacking,
-`rove run src/trushell.rv` is quicker.
+The program is one file. While hacking, `rove run src/trushell.rv` is quicker.
 
 A session looks like this:
 
@@ -251,8 +278,8 @@ Each file in `src/` has its own `test` blocks. `tests/sessions.rv` types
 whole sessions into the shell, and `tests/agents.rv` uses it the way an
 agent does, over MCP too.
 
-Linux packages come out of CI: see `packaging/`. What's on the Releases
-page today is still the Rust version.
+Releases come out of CI: a new `VERSION` in `src/commands.rv`, with its words
+in `CHANGELOG.md`, becomes one when it reaches `main`.
 
 Please run `rove check` and `rove test` before sending anything.
 
@@ -263,6 +290,7 @@ Please run `rove check` and `rove test` before sending anything.
 | --- | --- |
 | `src/trushell.rv` | the interactive shell: the prompt, startup files, builtins, plugins |
 | `src/commands.rv` | the words after `trushell`: `do`, `read`, `undo` and the rest |
+| `src/setup.rv` | `trushell setup` |
 | `src/mcp.rv` | the MCP server |
 | `src/tools.rv` | the six things an agent can do, the same for both |
 | `src/agent.rv` | waiting for a run, and the report on it |
@@ -286,7 +314,8 @@ Please run `rove check` and `rove test` before sending anything.
 | `tests/sessions.rv` | whole sessions of the interactive shell |
 | `tests/agents.rv` | what an agent does |
 | `tests/measure.sh` | the table above |
-| `packaging/` | installing Rove, the packages and their check |
+| `install.sh` | installs the newest release |
+| `packaging/` | installing Rove, the packages and their check, releases |
 
 [`docs/NOTES.md`](docs/NOTES.md) has the reasons behind the design, and
 what comes next.

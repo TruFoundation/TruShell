@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<title>TruShell: a shell, and a terminal for AI agents (alpha)</title>
-<meta name="description" content="TruShell is an alpha-stage shell, and a terminal for AI agents, written in Rove. Here is what works, what doesn't, and how to help.">
-<meta property="og:title" content="TruShell: a shell, and a terminal for AI agents (alpha)">
-<meta property="og:description" content="An alpha shell in Rove. Honest status, known problems, and how to help.">
+<title>TruShell: the terminal for AI agents (alpha)</title>
+<meta name="description" content="TruShell is the terminal for AI agents, and a shell for people, made in Rove. Alpha. How to get it, what works and what doesn't.">
+<meta property="og:title" content="TruShell: the terminal for AI agents (alpha)">
+<meta property="og:description" content="Two lines to set it up for Claude Code, Codex, Gemini CLI, Cursor and OpenCode. Made in Rove.">
 <meta property="og:type" content="website">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='10' fill='%231D2330'/%3E%3Ctext x='8' y='42' font-family='monospace' font-size='34' font-weight='700' fill='%23E6F0DF'%3E%3E_%3C/text%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -134,7 +134,7 @@
   }
   dl.headers dt { font-weight: 700; }
   dl.headers dt::after { content: ":"; }
-  dl.headers dd { margin: 0; }
+  dl.headers dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 
   nav.jump ul {
     display: flex; flex-wrap: wrap; gap: 0 1.5rem;
@@ -217,14 +217,21 @@
   <header>
     <dl class="headers">
       <dt>From</dt>      <dd>TruFoundation</dd>
-      <dt>Subject</dt>   <dd>TruShell, a shell written in Rove</dd>
+      <dt>Subject</dt>   <dd>TruShell, the terminal for AI agents</dd>
       <dt>Status</dt>    <dd class="warn">alpha</dd>
       <dt>Source</dt>    <dd><a href="https://github.com/TruFoundation/TruShell">github.com/TruFoundation/TruShell</a></dd>
-      <dt>Updated</dt>   <dd>December 2026</dd>
+      <dt>Updated</dt>   <dd>January 2027</dd>
     </dl>
 
     <h1>TruShell</h1>
-    <p class="lead">A shell for people, and a terminal for AI agents, written in <a href="https://github.com/rove-language/rove">Rove</a>. It is alpha. It is not finished, it is not a bash replacement, and you should not trust it with anything you can't afford to lose.</p>
+    <p class="lead">The terminal for AI agents, and a shell for people, in one small program made in <a href="https://github.com/rove-language/rove">Rove</a>.</p>
+    <div class="snippet">
+      <pre id="install"><code>curl -fsSL https://raw.githubusercontent.com/TruFoundation/TruShell/main/install.sh | sh
+trushell setup</code></pre>
+      <button type="button" data-copy="install">Copy</button>
+    </div>
+    <p>The first line installs it on Linux or macOS. The second connects it to the agents it finds on your computer: Claude Code, Codex, Gemini CLI, Cursor and OpenCode. You can also <a href="https://github.com/TruFoundation/TruShell#install-by-hand">install it by hand</a>.</p>
+    <p>It is alpha. It is not finished, it is not a bash replacement, and you should not trust it with anything you can't afford to lose.</p>
     <p>We're building it because we think a shell can be safer by default than the ones we all use, and the only way to find out whether that's true is to write one and see. This page says what exists, what doesn't, and what we're still arguing about. Feedback is welcome, especially the unflattering kind.</p>
 
     <div class="actions">
@@ -246,7 +253,7 @@ trushell&gt; <span class="cursor" aria-hidden="true"></span></code></pre>
         <li><a href="#status">Status</a></li>
         <li><a href="#works">What works</a></li>
         <li><a href="#doesnt">What doesn't</a></li>
-        <li><a href="#try">Try it</a></li>
+        <li><a href="#try">Build it</a></li>
         <li><a href="#origin">Where it came from</a></li>
         <li><a href="#plans">Where it's heading</a></li>
         <li><a href="#help">Help wanted</a></li>
@@ -283,7 +290,7 @@ trushell&gt; <span class="cursor" aria-hidden="true"></span></code></pre>
         <li>A WASM plugin host with a capability model. A plugin declares what it needs in a JSON manifest, and one that imports an undeclared host function fails to load.</li>
         <li>Startup files such as <code>.bashrc</code> are read, and lines that need bash are reported.</li>
         <li>A POSIX compatibility spec with acceptance tests. It covers a small set of behaviours, not POSIX as a whole.</li>
-        <li>Linux packages (.deb and .rpm) built by CI.</li>
+        <li>Ready-made programs for Linux and macOS, and Linux packages (.deb and .rpm), on the <a href="https://github.com/TruFoundation/TruShell/releases">Releases page</a>.</li>
       </ul>
     </section>
 
@@ -301,7 +308,7 @@ trushell&gt; <span class="cursor" aria-hidden="true"></span></code></pre>
     </section>
 
     <section aria-labelledby="try">
-      <h2 id="try">Try it</h2>
+      <h2 id="try">Build it yourself</h2>
       <p>You need a C compiler, bash, git and curl. The script below installs the version of Rove we build with.</p>
       <div class="snippet">
         <pre id="build"><code>git clone https://github.com/TruFoundation/TruShell.git
@@ -312,7 +319,7 @@ rove build src/trushell.rv
 ./src/trushell</code></pre>
         <button type="button" data-copy="build">Copy</button>
       </div>
-      <p>While hacking, <code>rove run src/trushell.rv</code> is quicker, and <code>rove test</code> runs the tests. What is on the <a href="https://github.com/TruFoundation/TruShell/releases">Releases page</a> today is still the older version, in Rust.</p>
+      <p>While hacking, <code>rove run src/trushell.rv</code> is quicker, and <code>rove test</code> runs the tests.</p>
     </section>
 
     <section aria-labelledby="origin">

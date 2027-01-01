@@ -1,0 +1,166 @@
+# `trushell setup`: make TruShell the terminal of the AI agents on this
+# computer. It adds the same small piece of settings their own guides tell
+# you to add by hand, and `trushell setup --remove` takes it out again.
+
+use files
+use json
+use system
+use run
+
+type Agent:
+    name: text          # what to type: trushell setup claude
+    title: text
+    program: text       # it's here when this program is
+    way: text           # "program": it has a command for this; "file": a settings file
+    file: text = ""     # from the home folder
+
+let AGENTS = [
+    Agent("claude", "Claude Code", "claude", "program"),
+    Agent("codex", "Codex", "codex", "program"),
+    Agent("gemini", "Gemini CLI", "gemini", "program"),
+    Agent("cursor", "Cursor", "cursor", "file", ".cursor/mcp.json"),
+    Agent("opencode", "OpenCode", "opencode", "file", ".config/opencode/opencode.json"),
+]
+
+# What the words after `setup` ask for. Gives back the exit code.
+fn setup(words):
+    let home = system.env("HOME")
+    if home == nothing:
+        print("trushell: setup needs HOME to be set") <to: errors>
+        return 2
+    let removing = words.contains("--remove")
+    let asked = filter(words, fn(w) = w != "--remove")
+    for name in asked:
+        if filter(AGENTS, fn(a) = a.name == name).length == 0:
+            print("trushell: I can't set up \"{name}\", only {join(map(AGENTS, fn(a) = a.name))}. For others: trushell help") <to: errors>
+            return 2
+    let me = own_file()
+    var done = 0
+    var failed = 0
+    for agent in AGENTS:
+        if asked.contains(agent.name) or (asked.length == 0 and is_here(agent, home)):
+            match connect(agent, home, me, removing):
+                ok(_) =>
+                    done += 1
+                    print("{agent.title}: {if removing: "TruShell is taken out" else: "connected"}")
+                err(why) =>
+                    failed += 1
+                    print("{agent.title}: that didn't work. {why}")
+    if done + failed == 0:
+        print("I found none of these here: {join(map(AGENTS, fn(a) = a.title))}.")
+    if not removing:
+        if done > 0:
+            print("")
+            print("Start {if done == 1: "it" else: "them"} again, and ask for something to be run.")
+            print("To see what an agent runs, live: trushell watch")
+        else:
+            print("Any agent that speaks MCP can use TruShell, with this in its settings:")
+            print(by_hand(me))
+    return if failed > 0: 1 else: 0
+
+fn is_here(agent, home):
+    if run.find_program(agent.program) != nothing:
+        return true
+    # Cursor is an app: its command may not be on PATH.
+    return agent.name == "cursor" and files.is_folder("{home}/.cursor")
+
+fn by_hand(me) = json.text({"mcpServers": {"trushell": {"command": me, "args": ["mcp"]}}})
+
+# This program's own file, as a full path.
+fn own_file():
+    let script = "p=$(readlink \"/proc/$PPID/exe\" 2>/dev/null) || p=$(ps -o comm= -p \"$PPID\"); case $p in /*) ;; */*) p=$PWD/$p;; *) p=$(command -v \"$p\");; esac; printf %s \"$p\""
+    return system.run(["bash", "-c", script], {})["output"]
+
+fn connect(agent, home, me, removing):
+    if agent.way == "program":
+        return with_program(agent, me, removing)
+    return with_file(agent, "{home}/{agent.file}", me, removing)
+
+fn with_program(agent, me, removing):
+    if run.find_program(agent.program) == nothing:
+        return err("There's no program called {agent.program} here.")
+    let scope = if agent.name == "codex": [] else: ["-s", "user"]
+    let options = {"seconds": 60, "input": ""}
+    # Out first, so that adding it again brings a new place up to date.
+    let out = system.run([agent.program, "mcp", "remove"] + scope + ["trushell"], options)
+    if removing:
+        # Taking out what isn't there is fine too, and some call it a failure.
+        let words = (out["output"] + out["errors"]).lower()
+        if out["code"] != 0 and words.find_all("no .*found|not found|no .*named|doesn't exist|does not exist").length == 0:
+            return err(last_words(out))
+        return ok(nothing)
+    # Gemini reads the words after the name as they are; the others want --.
+    let split = if agent.name == "gemini": [] else: ["--"]
+    let r = system.run([agent.program, "mcp", "add"] + scope + ["trushell"] + split + [me, "mcp"], options)
+    if r["code"] != 0:
+        return err(last_words(r))
+    return ok(nothing)
+
+fn last_words(r):
+    let lines = filter((r["output"] + "\n" + r["errors"]).lines(), fn(l) = l.trim() != "")
+    if lines.length == 0:
+        return "It ended with code {r["code"]} and said nothing."
+    return "It said: {lines[lines.length - 1].trim()}"
+
+# A settings file in JSON. Everything else in it stays as it was. One that
+# isn't plain JSON (with comments, say) is left alone.
+fn with_file(agent, path, me, removing):
+    let inside = if agent.name == "opencode": "mcp" else: "mcpServers"
+    let entry = if agent.name == "opencode": {"type": "local", "command": [me, "mcp"], "enabled": true} else: {"command": me, "args": ["mcp"]}
+    let hand = "Put this in {path}, under \"{inside}\": {json.text({"trushell": entry})}"
+    var all = {}
+    if files.exists(path) and files.read(path).trim() != "":
+        match attempt(fn() = json.parse(files.read(path))):
+            ok(value) => all = value
+            err(_) => return err("{path} isn't plain JSON, so I left it alone. {if removing: "Take \"trushell\" out of it by hand." else: hand}")
+    else if removing:
+        return ok(nothing)
+    if agent.name == "opencode" and not files.exists(path) and files.exists("{path}c"):
+        return err("Your settings are in {path}c, which I don't write. {hand.replace(path, "{path}c")}")
+    if kind(all) != "dict" or kind(all.get(inside, {})) != "dict":
+        return err("{path} doesn't look the way I expect, so I left it alone. {hand}")
+    var servers = all.get(inside, {})
+    if removing:
+        if not servers.contains("trushell"):
+            return ok(nothing)
+        servers.remove("trushell")
+    else:
+        servers["trushell"] = entry
+    all[inside] = servers
+    let folder = path.slice(0, path.length - path.split("/")[path.split("/").length - 1].length - 1)
+    if not files.exists(folder):
+        files.make_folder(folder)
+    # Copied first, so the file keeps who may read it, then moved into place.
+    if files.exists(path):
+        system.run(["cp", "-p", path, "{path}.part"], {})
+    files.write("{path}.part", json.pretty(all) + "\n")
+    files.move("{path}.part", path)
+    return ok(nothing)
+
+test "a settings file keeps what else is in it":
+    let home = files.temp_folder()
+    let cursor = filter(AGENTS, fn(a) = a.name == "cursor")[0]
+    let path = "{home}/.cursor/mcp.json"
+    expect with_file(cursor, path, "/x/trushell", false) == ok(nothing)
+    expect json.parse(files.read(path)) == {"mcpServers": {"trushell": {"command": "/x/trushell", "args": ["mcp"]}}}
+    files.write(path, "\{\"theme\": \"dark\", \"mcpServers\": \{\"other\": \{\"command\": \"o\"\}\}\}")
+    expect with_file(cursor, path, "/x/trushell", false) == ok(nothing)
+    expect json.parse(files.read(path))["mcpServers"].keys() == ["other", "trushell"]
+    expect with_file(cursor, path, "/x/trushell", true) == ok(nothing)
+    expect json.parse(files.read(path)) == {"theme": "dark", "mcpServers": {"other": {"command": "o"}}}
+
+test "a settings file with comments is left alone":
+    let home = files.temp_folder()
+    let code = filter(AGENTS, fn(a) = a.name == "opencode")[0]
+    let path = "{home}/opencode.json"
+    files.write(path, "// mine\n\{\}\n")
+    expect refused(with_file(code, path, "/x/trushell", false))
+    expect files.read(path) == "// mine\n\{\}\n"
+    files.move(path, "{path}c")
+    expect refused(with_file(code, path, "/x/trushell", false))
+    expect not files.exists(path)
+
+fn refused(result):
+    match result:
+        ok(_) => return false
+        err(why) => return why.contains("Put this in")

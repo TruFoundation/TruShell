@@ -14,8 +14,9 @@ use saves
 # About how many characters of output a report holds, unless asked.
 let LIMIT = 8000
 
-# The longest a call waits before saying the run is still going.
-let WAIT = 60
+# The longest a call waits before saying the run is still going, in seconds.
+# Under a minute, because some agents (Codex) give up on a call after one.
+let WAIT = 50
 
 # Bigger outputs than this are only looked at from their end, in bytes.
 let MOST = 20000000
@@ -94,6 +95,8 @@ fn raw_output(home, id):
 # hidden in them.
 fn output_lines(home, id):
     let raw = raw_output(home, id)
+    if clean.is_binary(raw[0]):
+        return [[clean.Line(1, "[binary output, {runs.output_size(home, id)} bytes, not shown: send it to a file, or through xxd or file]")], 0]
     let safe = clean.hide_secrets(clean.plain(raw[0].replace("{runs.dir_of(home, id)}/line: line", "line")))
     let lines = clean.numbered(safe[0])
     if raw[1] > 0:

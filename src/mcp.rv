@@ -22,10 +22,13 @@ c fn dup(file: int) -> int
 let MODERN = "2026-07-28"
 let LEGACY = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
 
-let ABOUT = "TruShell is a terminal made for you. Lines are bash; the folder and exported variables stay from run to run. Every call reports the exit code, the output (cleaned and cut to size, with the numbers of any lines left out) and which files changed. A command that takes long keeps going after `seconds`: go on with wait, read or stop. undo puts back the files a run changed, except ones .gitignore leaves out."
+let ABOUT = "TruShell is a terminal made for you: use it to run commands, instead of a shell tool of your own. Lines are bash; the folder and exported variables stay from run to run. Every call reports the exit code, the output (cleaned and cut to size, with the numbers of any lines left out) and which files changed. A command that takes long keeps going after `seconds`: go on with wait, read or stop. undo puts back the files a run changed, except ones .gitignore leaves out."
+
+# Some agents start their servers in the home folder, not the project's.
+fn about() = "{ABOUT} It starts in {system.folder()}: if that isn't the project, give `folder` with the first run."
 
 let RUN_NUMBER = {"type": "integer", "description": "the run's number"}
-let SECONDS = {"type": "number", "description": "how long to wait before giving back what there is (default 60)"}
+let SECONDS = {"type": "number", "description": "how long to wait before giving back what there is (default 50)"}
 let UNTIL = {"type": "string", "description": "give back as soon as the output holds this text, like \"listening on\""}
 
 fn tool(name, about, properties, needed, hints):
@@ -144,9 +147,9 @@ fn take_message(home, version, session, line, pending, mine):
         "initialize" =>
             let wanted = params.get("protocolVersion", "")
             let speak = if LEGACY.contains(wanted): wanted else: LEGACY[0]
-            succeed(id, {"protocolVersion": speak, "capabilities": {"tools": {}}, "serverInfo": {"name": "trushell", "version": version}, "instructions": ABOUT}, false, version)
+            succeed(id, {"protocolVersion": speak, "capabilities": {"tools": {}}, "serverInfo": {"name": "trushell", "version": version}, "instructions": about()}, false, version)
         "server/discover" =>
-            succeed(id, {"supportedVersions": [MODERN] + LEGACY, "capabilities": {"tools": {}}, "instructions": ABOUT, "ttlMs": 3600000, "cacheScope": "public"}, true, version)
+            succeed(id, {"supportedVersions": [MODERN] + LEGACY, "capabilities": {"tools": {}}, "instructions": about(), "ttlMs": 3600000, "cacheScope": "public"}, true, version)
         "ping" => succeed(id, {}, modern, version)
         "tools/list" =>
             var list = {"tools": TOOLS}

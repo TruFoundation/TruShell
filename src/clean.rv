@@ -43,6 +43,13 @@ fn plain(raw):
         out = out.replace("\u{0}", "")
     return out
 
+# Is this a picture or a program, and not text? Then more than a tenth of its
+# start is characters that no text has.
+fn is_binary(raw):
+    let start = raw.slice(0, min([raw.length, 2000]))
+    let odd = start.find_all("[\u{fffd}\u{1}-\u{6}\u{e}-\u{1a}\u{7f}]").length + start.split("\u{0}").length - 1
+    return odd * 10 > start.length
+
 fn without_codes(raw):
     let pieces = raw.split(ESC)
     var out = [pieces[0]]
@@ -294,6 +301,12 @@ test "colours, titles and progress bars go":
     expect plain("10%\r50%\r100%\nend\r\n") == "100%\nend\n"
     expect plain("ab\u{8}c") == "ac"
     expect plain("\u{1b}[?25l\u{1b}[2Khi\u{1b}[?25h") == "hi"
+
+test "binary output is told from text":
+    expect is_binary("\u{7f}ELF\u{2}\u{1}{"\u{0}".repeat(20)}")
+    expect is_binary("\u{1}\u{fffd}PNG\u{2}\u{fffd}x")
+    for words in ["", "hello\n", "é ü 漢字 🎉", "\u{1b}[31mred\u{1b}[0m", "./src/first.rv\u{0}./src/second.rv\u{0}"]:
+        expect not is_binary(words)
 
 test "runs of progress fold, and trouble never does":
     let lines = numbered("Compiling a\nCompiling b\nCompiling c\nCompiling d\nCompiling e\nerror: no\nx\n")
