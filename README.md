@@ -1,23 +1,35 @@
 # TruShell
 
-The terminal for AI agents, and a shell for people, in one small program.
-It is made in [Rove](https://github.com/rove-language/rove), and it is our
-first product in it.
+**The terminal for AI agents, and a shell for people, in one small program.**
+
+![An agent's commands in TruShell: one failed test out of 401 shown by itself, a server that doesn't block, and a deleted file brought back](docs/agents.png)
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/TruFoundation/TruShell/main/install.sh | sh
 ~/.local/bin/trushell setup
 ```
 
-The first line installs it on Linux or macOS. The second connects it to the
-agents it finds on your computer: Claude Code, Codex, Gemini CLI, Cursor and
-OpenCode. Start your agent again and it has a better terminal.
+The first line installs it on Linux or macOS. (Windows: inside WSL, which we
+have not tried.) The second connects it to the agents it finds on your computer:
+Claude Code, Codex, Gemini CLI, Cursor and OpenCode. Start your agent again and
+it has a better terminal. Changed your mind? `~/.local/bin/trushell setup --remove`
+takes it out again.
 (Rather not pipe a script into your shell? [Here it is by hand](#install-by-hand).)
 
-It is alpha: not finished, not a bash replacement, and not something to trust
-with anything you can't afford to lose. Feedback is very welcome, especially
-the unflattering kind.
+Want to see it before you connect anything? Run a line in any project of yours,
+the way an agent gets it:
 
+```sh
+~/.local/bin/trushell do --folder "$PWD" 'ls -la'
+```
+
+And while your agent works, `~/.local/bin/trushell watch` in another terminal
+shows what it runs, live.
+
+TruShell is **alpha**: it works and is tested, but it isn't finished. What it
+can't do yet is [written down](#status-plainly), and we'd like to hear what
+breaks for you. It is made in [Rove](https://github.com/rove-language/rove), and
+is free and open source.
 
 ## For AI agents
 
@@ -114,6 +126,7 @@ takes about a tenth of a second more than plain bash.
 - What commands print is kept in `~/.trushell` for 7 days, readable only
   by you, with secrets as they were.
 
+
 ## Status, plainly
 
 - Alpha. Things break, and behaviour changes between commits without notice.
@@ -123,12 +136,11 @@ takes about a tenth of a second more than plain bash.
   do not. They go out with your full privileges, same as in any other
   shell.
 - Nobody outside the project has done a security review. We have already
-  had one shell-injection bug in the fallback path (see below) and we
+  had one shell-injection bug in the fallback path (see [what we know is wrong](docs/PROJECT.md#something-we-know-is-wrong)) and we
   assume there are more.
 - We haven't measured the shell's speed. For agents we have a small table
   of how much shorter the output gets, above, and nothing else.
-- We've tested the agent side with scripts, an MCP client, and by having an
-  agent (Claude) run its commands through it while working on TruShell. We
+- We've tested the agent side with scripts, an MCP client and an agent at work. We
   haven't measured whether agents finish more with it than without.
 - CI tests it on Linux and macOS. It's written on Linux. Windows: no.
 
@@ -185,44 +197,6 @@ takes about a tenth of a second more than plain bash.
   integer instructions, blocks, loops, branches, calls and memory. The
   Rust version could run both forms.
 - Lines longer than the screen are drawn badly while you type them.
-
-
-## Where it came from
-
-TruShell did not start as a shell in the strict sense. It began as a
-Python program, a "productivity shell" with todos, jokes, world clocks
-and a CSV viewer. Version 2 threw the engine out and rewrote it in
-Rust. In July and August 2026 we ran a sprint (v3) to turn it into what
-it is trying to be now: a Linux- and POSIX-compatible shell with a
-terminal core and sandboxed WASM extensions. In December 2026 we moved the
-whole thing to Rove, and gave it a side for AI agents. The Rust code is in
-the git history.
-
-That history is why there are odd leftovers lying around: task-management
-ideas in the old roadmap, a few repository topics, possibly some old
-package pages. We know. They're on the cleanup list.
-
-
-## Something we know is wrong
-
-If a line doesn't parse as a TruShell expression, we hand it to the
-system as an external command. It sounds friendly and it's a bad idea: a
-typo in a TruShell line can turn into a PATH lookup, what a line means
-depends on what happens to be installed on the machine, and this is
-exactly the kind of path where injection bugs live. It has bitten us once
-already. We plan to remove the fallback, or at least make it explicit
-(see TS-005 in [`trushell-issues.md`](trushell-issues.md)). It will
-break some things when we do. That's fine, this is alpha.
-
-<!-- VERIFY: "bitten us once already" and the mention in "Status, plainly"
-     refer to a shell-injection fix in the fallback path, PR #55, which I
-     found credited on an outside contributor's public profile. Confirm
-     the PR before keeping the claim. -->
-
-The full list of known problems, ugly parts and missing pieces is in
-[`trushell-issues.md`](trushell-issues.md). We keep it up to date on
-purpose. If you find something that isn't on it, that's a bug in the
-list.
 
 
 ## Install by hand
@@ -291,74 +265,6 @@ in `CHANGELOG.md`, becomes one when it reaches `main`.
 Please run `rove check` and `rove test` before sending anything.
 
 
-## The files
-
-| File | What it does |
-| --- | --- |
-| `src/trushell.rv` | the interactive shell: the prompt, startup files, builtins, plugins |
-| `src/commands.rv` | the words after `trushell`: `do`, `read`, `undo` and the rest |
-| `src/setup.rv` | `trushell setup` |
-| `src/mcp.rv` | the MCP server |
-| `src/tools.rv` | the six things an agent can do, the same for both |
-| `src/agent.rv` | waiting for a run, and the report on it |
-| `src/runs.rv` | starting, following and stopping runs |
-| `src/clean.rv` | making output short, and hiding secrets |
-| `src/saves.rv` | which files a run changed, and undo |
-| `src/guard.rv` | the slips it refuses |
-| `src/watching.rv` | `trushell watch` |
-| `src/sh.rv` | lines the interactive shell gives to bash |
-| `src/complete.rv` | Tab |
-| `src/lexer.rv` | turns a line into tokens |
-| `src/parser.rv` | turns tokens into a tree |
-| `src/run.rv` | runs the tree: variables, units, blocks, commands, pipes, redirects, jobs |
-| `src/lineedit.rv` | the line editor and history |
-| `src/words.rv` | splits a plain command line the way sh does |
-| `src/dotfiles.rv` | reads other shells' startup files |
-| `src/terminal.rv` | the terminal emulator core |
-| `src/plugins.rv` | plugin manifests, and running plugins with their capabilities |
-| `examples/plugins/` | example plugins |
-| `src/rove_packages/wat/` | a WebAssembly text interpreter, its own package |
-| `tests/sessions.rv` | whole sessions of the interactive shell |
-| `tests/agents.rv` | what an agent does |
-| `tests/measure.sh` | the table above |
-| `install.sh` | installs the newest release |
-| `packaging/` | installing Rove, the packages and their check, releases |
-
-[`docs/NOTES.md`](docs/NOTES.md) has the reasons behind the design, and
-what comes next.
-
-
-## Where we're heading
-
-The goals we set for, in our own words at the time:
-
-1. Scripts that work with `/bin/sh` should work here too, with a fallback
-   when they don't.
-2. Processes handled correctly: job control, signals, pipelines.
-3. A small, fast core. Optional features load only when needed.
-4. Safe by default: extensions run in a sandbox that limits what they
-   can do.
-
-Ideas we'd like to try after that. None of these are built, and some may
-turn out worse than they sound:
-
-- Extending the permission model from plugins to the commands you run,
-  with a way to preview destructive actions and a record of who ran what.
-- Data with types: lists and records through a pipeline instead of
-  guessing at columns in text.
-- Running old bash scripts inside a sandbox so nobody has to rewrite
-  them to try this.
-
-
-## Not doing
-
-- Bug-for-bug bash compatibility. We want to run sh scripts and
-  eventually bash ones (through a bridge), not become bash.
-- A task manager or time tracker inside the shell. It's a Python-era
-  idea and we lean towards moving it out of core (TS-003).
-- Windows support, for now.
-
-
 ## Help wanted
 
 There's plenty to do, and most of it is not glamorous.
@@ -377,7 +283,8 @@ get discussed before they get written. Please don't send a 2000-line
 patch for something we haven't talked about. It isn't a rule made to
 annoy you. It's so we don't waste your weekend.
 
-Read [`CONTRIBUTING.md`](CONTRIBUTING.md) and
+[`docs/PROJECT.md`](docs/PROJECT.md) says what each file does, where TruShell
+came from, where it's heading and what it won't be. Read [`CONTRIBUTING.md`](CONTRIBUTING.md) and
 [`NEW_CONTRIBUTOR_CHECKLIST.md`](NEW_CONTRIBUTOR_CHECKLIST.md) first.
 Be decent to each other ([`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md)).
 
@@ -390,5 +297,3 @@ Be decent to each other ([`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md)).
 - How the project is run: [`GOVERNANCE.md`](GOVERNANCE.md)
 - License: see [`LICENSE.md`](LICENSE.md)
 - Maintained by TruFoundation.
-
-It's alpha. It will eat your homework. Back it up.
