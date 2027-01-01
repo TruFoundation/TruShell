@@ -96,7 +96,8 @@ fn raw_output(home, id):
 fn output_lines(home, id):
     let raw = raw_output(home, id)
     if clean.is_binary(raw[0]):
-        return [[clean.Line(1, "[binary output, {runs.output_size(home, id)} bytes, not shown: send it to a file, or through xxd or file]")], 0]
+        # After whatever was shown before it turned out not to be text.
+        return [[clean.Line(seen(home, id) + 1, "[binary output, {runs.output_size(home, id)} bytes, not shown: send it to a file, or through xxd or file]")], 0]
     let safe = clean.hide_secrets(clean.plain(raw[0].replace("{runs.dir_of(home, id)}/line: line", "line")))
     let lines = clean.numbered(safe[0])
     if raw[1] > 0:

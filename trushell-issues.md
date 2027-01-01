@@ -832,8 +832,9 @@ Kind: infra   Severity: medium   Status: open
 
 Since 4.0.0 a new version on `main` becomes a release with no manual step:
 programs for x86_64 and aarch64 Linux (static) and macOS, a .deb and an
-.rpm, each with a SHA-256 checksum. CI installs each one before it is
-published, the Linux ones on Alpine too.
+.rpm, each with a SHA-256 checksum. Before publishing, CI
+installs each program and the .deb and runs them, runs the Linux programs on
+Alpine too, and runs the program unpacked from the .rpm.
 
 Left to do: detached signatures (minisign or cosign; pick one and document
 verification), an SBOM, and Homebrew and AUR packages. The binary only goes

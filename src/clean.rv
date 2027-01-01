@@ -47,7 +47,10 @@ fn plain(raw):
 # start is characters that no text has.
 fn is_binary(raw):
     let start = raw.slice(0, min([raw.length, 2000]))
-    let odd = start.find_all("[\u{fffd}\u{1}-\u{6}\u{e}-\u{1a}\u{7f}]").length + start.split("\u{0}").length - 1
+    # Lists for xargs -0 have single zeros between their names; files that
+    # aren't text have many in a row.
+    let zeros = filter(start.split("\u{0}"), fn(piece) = piece == "").length - 1
+    let odd = start.find_all("[\u{fffd}\u{1}-\u{6}\u{e}-\u{1a}\u{7f}]").length + max([zeros, 0])
     return odd * 10 > start.length
 
 fn without_codes(raw):
@@ -305,7 +308,7 @@ test "colours, titles and progress bars go":
 test "binary output is told from text":
     expect is_binary("\u{7f}ELF\u{2}\u{1}{"\u{0}".repeat(20)}")
     expect is_binary("\u{1}\u{fffd}PNG\u{2}\u{fffd}x")
-    for words in ["", "hello\n", "é ü 漢字 🎉", "\u{1b}[31mred\u{1b}[0m", "./src/first.rv\u{0}./src/second.rv\u{0}"]:
+    for words in ["", "hello\n", "é ü 漢字 🎉", "\u{1b}[31mred\u{1b}[0m", "./a\u{0}./b\u{0}./c\u{0}./d\u{0}"]:
         expect not is_binary(words)
 
 test "runs of progress fold, and trouble never does":

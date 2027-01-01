@@ -81,9 +81,9 @@ fn with_program(agent, me, removing):
         return err("There's no program called {agent.program} here.")
     let scope = if agent.name == "codex": [] else: ["-s", "user"]
     let options = {"seconds": 60, "input": ""}
-    # Out first, so that adding it again brings a new place up to date.
-    let out = system.run([agent.program, "mcp", "remove"] + scope + ["trushell"], options)
+    let take_out = [agent.program, "mcp", "remove"] + scope + ["trushell"]
     if removing:
+        let out = system.run(take_out, options)
         # Taking out what isn't there is fine too, and some call it a failure.
         let words = (out["output"] + out["errors"]).lower()
         if out["code"] != 0 and words.find_all("no .*found|not found|no .*named|doesn't exist|does not exist").length == 0:
@@ -91,7 +91,13 @@ fn with_program(agent, me, removing):
         return ok(nothing)
     # Gemini reads the words after the name as they are; the others want --.
     let split = if agent.name == "gemini": [] else: ["--"]
-    let r = system.run([agent.program, "mcp", "add"] + scope + ["trushell"] + split + [me, "mcp"], options)
+    let add = [agent.program, "mcp", "add"] + scope + ["trushell"] + split + [me, "mcp"]
+    var r = system.run(add, options)
+    if r["code"] != 0 and (r["output"] + r["errors"]).contains("already exists"):
+        # Claude Code doesn't write over an entry, and the old one may point
+        # to where TruShell was before.
+        system.run(take_out, options)
+        r = system.run(add, options)
     if r["code"] != 0:
         return err(last_words(r))
     return ok(nothing)
@@ -113,10 +119,12 @@ fn with_file(agent, path, me, removing):
         match attempt(fn() = json.parse(files.read(path))):
             ok(value) => all = value
             err(_) => return err("{path} isn't plain JSON, so I left it alone. {if removing: "Take \"trushell\" out of it by hand." else: hand}")
+    else if agent.name == "opencode" and files.exists("{path}c"):
+        if removing and not files.read("{path}c").contains("trushell"):
+            return ok(nothing)
+        return err("Your settings are in {path}c, which I don't write. {if removing: "Take \"trushell\" out of it by hand." else: hand.replace(path, "{path}c")}")
     else if removing:
         return ok(nothing)
-    if agent.name == "opencode" and not files.exists(path) and files.exists("{path}c"):
-        return err("Your settings are in {path}c, which I don't write. {hand.replace(path, "{path}c")}")
     if kind(all) != "dict" or kind(all.get(inside, {})) != "dict":
         return err("{path} doesn't look the way I expect, so I left it alone. {hand}")
     var servers = all.get(inside, {})
@@ -159,6 +167,9 @@ test "a settings file with comments is left alone":
     files.move(path, "{path}c")
     expect refused(with_file(code, path, "/x/trushell", false))
     expect not files.exists(path)
+    expect with_file(code, path, "/x/trushell", true) == ok(nothing)
+    files.write("{path}c", "// mine\n\{\"mcp\": \{\"trushell\": \{\}\}\}\n")
+    expect with_file(code, path, "/x/trushell", true) != ok(nothing)
 
 fn refused(result):
     match result:

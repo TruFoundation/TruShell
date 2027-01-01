@@ -39,12 +39,13 @@ add_to_path() {
             return ;;
         *) settings="$HOME/.profile" ;;
     esac
-    if ! grep -qsF "$bin" "$settings"; then
-        printf '\n# TruShell\nexport PATH="%s:$PATH"\n' "$bin" >> "$settings"
+    line="export PATH=\"$bin:\$PATH\""
+    if ! grep -qsxF "$line" "$settings"; then
+        printf '\n# TruShell\n%s\n' "$line" >> "$settings"
         say "Added $bin to your PATH in $settings."
     fi
     say "This terminal doesn't know yet. Open a new one, or run:"
-    say "  export PATH=\"$bin:\$PATH\""
+    say "  $line"
 }
 
 main() {
@@ -84,7 +85,7 @@ main() {
     add_to_path
     say ""
     say "To make it the terminal of your AI agents (Claude Code, Codex, Gemini CLI, Cursor, OpenCode):"
-    say "  trushell setup"
+    say "  $bin/trushell setup"
 }
 
 main

@@ -6,7 +6,7 @@ first product in it.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/TruFoundation/TruShell/main/install.sh | sh
-trushell setup
+~/.local/bin/trushell setup
 ```
 
 The first line installs it on Linux or macOS. The second connects it to the
@@ -236,6 +236,13 @@ files are `aarch64-linux`, `aarch64-macos` (Apple chips) and `x86_64-macos`.
     sha256sum -c trushell-x86_64-linux.tar.gz.sha256    # on macOS: shasum -a 256 -c
     tar -xzf trushell-x86_64-linux.tar.gz trushell
     mkdir -p ~/.local/bin && mv trushell ~/.local/bin/
+    ~/.local/bin/trushell setup
+
+If `trushell` on its own isn't found, add this line to your shell's settings
+(`~/.bashrc` or `~/.zshrc`) and open a new terminal; `install.sh` does it for
+you:
+
+    export PATH="$HOME/.local/bin:$PATH"
 
 Each release also has a `.deb` and an `.rpm`. TruShell needs `bash` and `ps`,
 and `git` for the list of changed files and for `undo`. To update, install it

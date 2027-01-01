@@ -108,6 +108,9 @@ test "binary output isn't shown":
     let r = says(["do", "head -c 5000 \"$(command -v bash)\""])
     expect r.contains("[binary output, 5000 bytes, not shown")
     expect r.length < 300
+    # Also when something else was shown first.
+    let begun = says(["do", "echo up; sleep 0.5; head -c 5000 /dev/zero", "--until", "up"])
+    expect says(["wait", "{number_in(begun)}"]).contains("[binary output, 5003 bytes")
 
 test "what's refused never runs":
     let r = ask(["do", "echo x > ran.txt; rm -r .git"])

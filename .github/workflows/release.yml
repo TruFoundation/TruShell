@@ -48,7 +48,7 @@ jobs:
   build:
     name: Build and try it (${{ matrix.kind }})
     needs: version
-    if: needs.version.outputs.new == 'yes'
+    if: github.event_name == 'pull_request' || needs.version.outputs.new == 'yes'
     strategy:
       fail-fast: false
       matrix:
@@ -95,7 +95,7 @@ jobs:
   packages:
     name: Linux packages
     needs: version
-    if: needs.version.outputs.new == 'yes'
+    if: github.event_name == 'pull_request' || needs.version.outputs.new == 'yes'
     uses: ./.github/workflows/ci-packaging.yml
 
   publish:

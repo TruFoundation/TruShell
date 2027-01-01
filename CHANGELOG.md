@@ -11,7 +11,7 @@ of it, and has a second job: being the terminal of AI agents.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/TruFoundation/TruShell/main/install.sh | sh
-trushell setup
+~/.local/bin/trushell setup
 ```
 
 The first line installs one program. The second connects it to the agents it
